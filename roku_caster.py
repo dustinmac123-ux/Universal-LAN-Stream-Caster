@@ -401,6 +401,11 @@ class HlsRemuxManager:
     def _stop_locked(self) -> None:
         if self._proc is not None:
             try:
+                if self._proc.stdin:
+                    self._proc.stdin.close()
+            except Exception:
+                pass
+            try:
                 self._proc.terminate()
                 self._proc.wait(timeout=3)
             except Exception:
@@ -512,6 +517,70 @@ class HlsRemuxManager:
 
         self.stop_current()
         raise RuntimeError("Timed out waiting for ffmpeg to prepare HLS stream.")
+
+    def start_live_capture(self) -> str:
+        """Start an ffmpeg job reading WebM chunks from stdin and writing live HLS."""
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            raise RuntimeError("ffmpeg is not installed, so live tab/screen casting is unavailable.")
+
+        with self._lock:
+            self._stop_locked()
+            job_id = uuid.uuid4().hex[:10]
+            out_dir = Path(tempfile.mkdtemp(prefix=f"roku_live_{job_id}_"))
+            playlist = out_dir / "index.m3u8"
+            seg_pattern = str(out_dir / "seg_%05d.ts")
+
+            cmd = [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel", "warning",
+                "-y",
+                "-fflags", "+genpts",
+                "-i", "pipe:0",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-tune", "zerolatency",
+                "-pix_fmt", "yuv420p",
+                "-g", "48",
+                "-keyint_min", "48",
+                "-c:a", "aac",
+                "-b:a", "128k",
+                "-ac", "2",
+                "-ar", "44100",
+                "-f", "hls",
+                "-hls_time", "2",
+                "-hls_list_size", "6",
+                "-hls_flags", "delete_segments+independent_segments",
+                "-hls_segment_filename", seg_pattern,
+                str(playlist),
+            ]
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            self._job_id = job_id
+            self._proc = proc
+            self._dir = out_dir
+            return job_id
+
+    def write_capture_chunk(self, job_id: str, chunk: bytes) -> bool:
+        """Feed a WebM chunk into the active live capture ffmpeg job. Returns True when HLS is ready."""
+        with self._lock:
+            if job_id != self._job_id or self._proc is None or self._proc.stdin is None or self._dir is None:
+                raise RuntimeError("Live capture session is not active.")
+            if self._proc.poll() is not None:
+                err = (self._proc.stderr.read().decode("utf-8", errors="ignore") if self._proc.stderr else "").strip()
+                raise RuntimeError(f"ffmpeg live capture stopped: {err or 'process exited'}")
+            try:
+                self._proc.stdin.write(chunk)
+                self._proc.stdin.flush()
+            except (BrokenPipeError, OSError) as exc:
+                raise RuntimeError(f"Could not write video chunk to ffmpeg: {exc}") from exc
+            playlist = self._dir / "index.m3u8"
+            return playlist.is_file() and any(self._dir.glob("seg_*.ts"))
 
 
 HLS_MANAGER = HlsRemuxManager()
@@ -1112,6 +1181,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="card">
       <div class="tabs">
         <button class="tab-btn active" type="button" data-tab="web">Web URL / Live</button>
+        <button class="tab-btn" type="button" data-tab="capture">Cast Tab / Screen</button>
         <button class="tab-btn" type="button" data-tab="local">Local Files</button>
         <button class="tab-btn" type="button" data-tab="iptv">IPTV / M3U</button>
       </div>
@@ -1168,7 +1238,31 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- TAB 2: LOCAL FILES -->
+      <!-- TAB 2: LIVE BROWSER TAB / SCREEN CAPTURE -->
+      <div id="tab-capture" class="tab-panel">
+        <div class="hint">
+          Cast <strong>any browser tab or screen</strong> directly to your Roku (works on any non-DRM web video player).
+          When prompted by your browser, pick the tab you want to cast and make sure <strong>"Also share tab audio"</strong> is checked.
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label for="captureQuality">Capture Resolution</label>
+            <select id="captureQuality">
+              <option value="720">720p @ 30fps (Recommended — smooth &amp; low CPU)</option>
+              <option value="1080">1080p @ 30fps (Higher CPU usage)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <button id="captureStartBtn" class="btn-primary" type="button">Start Casting Tab / Screen</button>
+          <button id="captureStopBtn" class="btn-secondary" type="button" disabled>Stop Casting</button>
+        </div>
+        <div class="hint">
+          Note: Expect ~5–8 seconds of HLS buffer delay on the Roku. For native 1080p/4K quality with zero re-encoding, install the companion Chrome/Chromium extension from the <code>extension/</code> folder.
+        </div>
+      </div>
+
+      <!-- TAB 3: LOCAL FILES -->
       <div id="tab-local" class="tab-panel">
         <div class="row">
           <div class="grow">
@@ -1261,6 +1355,16 @@ HTML_PAGE = """<!DOCTYPE html>
     const metaSub = document.getElementById('metaSub');
     const streamUrlBox = document.getElementById('streamUrlBox');
     const capBadges = document.getElementById('capBadges');
+
+    // Live tab/screen capture elements
+    const captureQuality = document.getElementById('captureQuality');
+    const captureStartBtn = document.getElementById('captureStartBtn');
+    const captureStopBtn = document.getElementById('captureStopBtn');
+    let captureStream = null;
+    let captureRecorder = null;
+    let captureJobId = null;
+    let captureCastSent = false;
+    let captureUploadChain = Promise.resolve();
 
     // Local files elements
     const localDirInput = document.getElementById('localDirInput');
@@ -1574,6 +1678,117 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+    // Live Tab / Screen Capture -> ffmpeg HLS -> Roku
+    async function startLiveCapture() {
+      const rokuIp = rokuIpInput.value.trim();
+      if (!rokuIp) return setStatus('Please scan for a Roku or enter its IP address first.', 'err');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        return setStatus('Your browser does not support screen/tab capture here. Open http://localhost:8088 in Chrome, Edge, or Firefox.', 'err');
+      }
+
+      const h = captureQuality.value === '1080' ? 1080 : 720;
+      const w = captureQuality.value === '1080' ? 1920 : 1280;
+
+      try {
+        captureStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } },
+          audio: true,
+        });
+      } catch (err) {
+        return setStatus('Tab/screen capture cancelled: ' + err.message, 'info');
+      }
+
+      captureStartBtn.disabled = true;
+      captureStopBtn.disabled = false;
+      captureCastSent = false;
+      captureUploadChain = Promise.resolve();
+      setStatus('Starting live HLS encoder — buffering first few seconds for Roku...', 'info');
+
+      try {
+        const startRes = await fetch('/api/capture/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roku_ip: rokuIp }),
+        });
+        const startData = await startRes.json();
+        if (!startRes.ok) throw new Error(startData.error || 'Could not start capture encoder');
+        captureJobId = startData.job_id;
+        const hlsUrl = startData.hls_url;
+
+        const preferredTypes = [
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=vp9,opus',
+          'video/webm',
+        ];
+        const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+        captureRecorder = new MediaRecorder(
+          captureStream,
+          mimeType ? { mimeType, videoBitsPerSecond: h === 1080 ? 4_500_000 : 2_500_000 } : undefined
+        );
+
+        captureRecorder.ondataavailable = (ev) => {
+          if (!ev.data || !ev.data.size || !captureJobId) return;
+          const jobId = captureJobId;
+          const blob = ev.data;
+          captureUploadChain = captureUploadChain.then(async () => {
+            if (captureJobId !== jobId) return;
+            const res = await fetch('/api/capture/chunk?job_id=' + encodeURIComponent(jobId), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/octet-stream' },
+              body: blob,
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Chunk upload failed');
+            if (data.ready && !captureCastSent) {
+              captureCastSent = true;
+              const castRes = await fetch('/api/capture/cast', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ roku_ip: rokuIp, job_id: jobId, hls_url: hlsUrl }),
+              });
+              const castData = await castRes.json();
+              if (!castRes.ok) throw new Error(castData.error || 'Failed to cast live stream');
+              showMediaInfo(castData);
+              setStatus(`Live casting browser tab/screen to Roku (${rokuIp})!`, 'ok');
+            }
+          }).catch((err) => {
+            setStatus(err.message, 'err');
+            stopLiveCapture();
+          });
+        };
+
+        captureStream.getVideoTracks().forEach((track) => {
+          track.addEventListener('ended', () => stopLiveCapture());
+        });
+
+        captureRecorder.start(1000);
+      } catch (err) {
+        setStatus(err.message, 'err');
+        await stopLiveCapture();
+      }
+    }
+
+    async function stopLiveCapture() {
+      const hadJob = Boolean(captureJobId);
+      captureJobId = null;
+      captureCastSent = false;
+      try { if (captureRecorder && captureRecorder.state !== 'inactive') captureRecorder.stop(); } catch {}
+      captureRecorder = null;
+      if (captureStream) {
+        captureStream.getTracks().forEach((t) => t.stop());
+        captureStream = null;
+      }
+      captureStartBtn.disabled = false;
+      captureStopBtn.disabled = true;
+      if (hadJob) {
+        try { await fetch('/api/capture/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch {}
+        setStatus('Stopped live tab/screen cast.', 'info');
+      }
+    }
+
+    captureStartBtn.addEventListener('click', startLiveCapture);
+    captureStopBtn.addEventListener('click', stopLiveCapture);
+
     scanBtn.addEventListener('click', scanRokus);
     castBtn.addEventListener('click', () => runCast(true));
     extractBtn.addEventListener('click', () => runCast(false));
@@ -1629,9 +1844,20 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[{self.log_date_time_string()}] {self.address_string()} - {format % args}\n")
 
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._send_cors_headers()
+        self.end_headers()
+
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
+        self._send_cors_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1710,10 +1936,68 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+
+        # Raw binary WebM chunks for live browser tab/screen capture
+        if parsed.path == "/api/capture/chunk":
+            qs = urllib.parse.parse_qs(parsed.query)
+            job_id = (qs.get("job_id") or [""])[0].strip()
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0 or length > 20_971_520:
+                self._send_json(400, {"error": "Invalid chunk size."})
+                return
+            chunk = self.rfile.read(length)
+            try:
+                ready = HLS_MANAGER.write_capture_chunk(job_id, chunk)
+                self._send_json(200, {"ok": True, "ready": ready})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
         try:
             body = self._read_json_body()
         except json.JSONDecodeError:
             self._send_json(400, {"error": "Invalid JSON body."})
+            return
+
+        if parsed.path == "/api/capture/start":
+            roku_ip = str(body.get("roku_ip", "")).strip()
+            try:
+                roku_ip = validate_ip(roku_ip)
+                job_id = HLS_MANAGER.start_live_capture()
+                local_ip = get_local_ip_for_target(roku_ip)
+                port = self.server.server_port  # type: ignore[attr-defined]
+                hls_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
+                self._send_json(200, {"job_id": job_id, "hls_url": hls_url})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/capture/cast":
+            roku_ip = str(body.get("roku_ip", "")).strip()
+            hls_url = str(body.get("hls_url", "")).strip()
+            try:
+                cast_to_roku(roku_ip=roku_ip, stream_url=hls_url, title="Browser Tab Cast", video_format="hls")
+                self._send_json(
+                    200,
+                    {
+                        "title": "Browser Tab / Screen Cast",
+                        "stream_url": hls_url,
+                        "cast_url": hls_url,
+                        "video_format": "hls",
+                        "resolution": "Live Capture",
+                        "thumbnail": "",
+                        "source": "Browser Capture",
+                        "proxied": False,
+                        "remuxed": True,
+                    },
+                )
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/capture/stop":
+            HLS_MANAGER.stop_current()
+            self._send_json(200, {"ok": True})
             return
 
         if parsed.path == "/api/extract":
@@ -1753,6 +2037,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         force_remux = bool(body.get("force_remux", False))
         use_proxy = bool(body.get("use_proxy", False))
         custom_referer = str(body.get("referer", "")).strip()
+        extra_headers = body.get("extra_headers") if isinstance(body.get("extra_headers"), dict) else {}
         title_override = str(body.get("title_override", "")).strip()
 
         try:
@@ -1780,6 +2065,11 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             info = extract_stream(page_url, extractor_mode=extractor_mode, quality_mode=quality_mode)
             if title_override:
                 info["title"] = title_override
+            if extra_headers:
+                hdrs = info.setdefault("http_headers", {})
+                for k, v in extra_headers.items():
+                    if isinstance(k, str) and isinstance(v, str) and k.strip():
+                        hdrs[k.strip()] = v.strip()
             if custom_referer:
                 info.setdefault("http_headers", {})["Referer"] = custom_referer
 

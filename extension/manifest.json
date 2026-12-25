@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Roku Stream Caster Companion",
+  "version": "1.0.0",
+  "description": "Detects video streams (.m3u8 / .mp4) playing in your browser tabs and casts them to your local Roku Stream Caster server.",
+  "permissions": [
+    "webRequest",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Roku Stream Caster"
+  }
+}

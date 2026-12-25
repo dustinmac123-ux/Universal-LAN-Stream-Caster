@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Roku Stream Caster</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 370px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #0f1117;
+      color: #eef1f7;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    h1 { margin: 0; font-size: 1rem; }
+    label { display: block; font-size: 0.75rem; color: #9aa3b2; margin-bottom: 4px; }
+    input, select {
+      width: 100%;
+      padding: 7px 9px;
+      border-radius: 7px;
+      border: 1px solid #2a2f3d;
+      background: #161a24;
+      color: #eef1f7;
+      font-size: 0.83rem;
+      outline: none;
+    }
+    .row { display: flex; gap: 6px; align-items: flex-end; }
+    .grow { flex: 1; }
+    button {
+      border: none;
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: #7c4dff; color: #fff; }
+    .btn-primary:hover { background: #6b38fb; }
+    .btn-secondary { background: #262b38; color: #eef1f7; border: 1px solid #2a2f3d; }
+    .btn-secondary:hover { background: #313748; }
+    .check { display: flex; align-items: center; gap: 6px; font-size: 0.78rem; color: #9aa3b2; cursor: pointer; }
+    .check input { width: auto; accent-color: #7c4dff; }
+    .streams {
+      max-height: 220px;
+      overflow-y: auto;
+      border: 1px solid #2a2f3d;
+      border-radius: 8px;
+      background: #141822;
+      display: flex;
+      flex-direction: column;
+    }
+    .item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 9px;
+      border-bottom: 1px solid #1f2431;
+    }
+    .item:last-child { border-bottom: none; }
+    .item-info { min-width: 0; flex: 1; }
+    .item-url {
+      font-family: ui-monospace, monospace;
+      font-size: 0.72rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #d6deed;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 0.66rem;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: #23293a;
+      color: #a8b7ff;
+      margin-bottom: 3px;
+    }
+    .status {
+      font-size: 0.78rem;
+      padding: 7px 9px;
+      border-radius: 7px;
+      display: none;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .status.show { display: block; }
+    .status.info { background: #1c2438; color: #b7d0ff; }
+    .status.ok { background: #142a1f; color: #8af0b4; }
+    .status.err { background: #2e161b; color: #ff9aa5; }
+    .empty { padding: 12px; font-size: 0.78rem; color: #9aa3b2; text-align: center; }
+  </style>
+</head>
+<body>
+  <h1>Roku Stream Caster</h1>
+
+  <div class="row">
+    <div class="grow">
+      <label for="serverUrl">Local Caster Server</label>
+      <input id="serverUrl" type="text" value="http://localhost:8088" />
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="grow">
+      <label for="rokuIp">Roku IP Address</label>
+      <input id="rokuIp" type="text" placeholder="192.168.1.42" />
+    </div>
+    <button id="scanBtn" class="btn-secondary" type="button">Scan</button>
+  </div>
+
+  <label class="check">
+    <input id="useRemux" type="checkbox" checked />
+    <span>Remux via ffmpeg HLS (best compatibility with headers)</span>
+  </label>
+
+  <div class="row">
+    <button id="castPageBtn" class="btn-secondary grow" type="button">Cast Current Page URL (YouTube / yt-dlp)</button>
+  </div>
+
+  <div>
+    <label>Detected Video Streams on This Tab</label>
+    <div id="streamsList" class="streams">
+      <div class="empty">Play a video on this tab to detect streams...</div>
+    </div>
+  </div>
+
+  <div id="statusBox" class="status"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
