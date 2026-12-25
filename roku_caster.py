@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
 """
 Roku Stream Caster
-A simple local web interface that extracts direct video streams using yt-dlp
-and casts them to a Roku device on the local network via Roku ECP.
+A local web interface to extract and cast video streams to a Roku device on your LAN.
 
-Only external dependency: yt-dlp (either Python package or CLI binary).
+Supported sources:
+- yt-dlp (1,000+ VOD sites)
+- Streamlink (live streams like Twitch, Kick, YouTube Live, public TV)
+- Native Roku channel deep-linking (YouTube, Vimeo, Tubi)
+- Local video files (direct HTTP Range streaming + automatic ffmpeg HLS remuxing)
+- IPTV / M3U playlists (searchable channel browser)
+- Direct .mp4 / .m3u8 URLs (with optional local HTTP header proxy)
+- Optional Playwright headless browser stream detector (for JS-rendered HTML5 players)
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import html
 import ipaddress
 import json
+import mimetypes
+import os
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -26,16 +36,27 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
-
-# In-memory registry of proxied streams (stream_id -> metadata)
-PROXY_STREAMS: dict[str, dict[str, Any]] = {}
-PROXY_LOCK = threading.Lock()
-MAX_PROXY_STREAMS = 20
 
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
-YOUTUBE_ROKU_APP_ID = "837"
+
+# Well-known Roku channel IDs for native deep-linking
+ROKU_NATIVE_APPS = {
+    "youtube": "837",
+    "vimeo": "13842",
+    "tubi": "41468",
+}
+
+VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts", ".flv", ".wmv"}
+DIRECT_ROKU_EXTENSIONS = {".mp4", ".m4v", ".mov"}
+
+# In-memory registries
+PROXY_STREAMS: dict[str, dict[str, Any]] = {}
+LOCAL_FILES: dict[str, Path] = {}
+REGISTRY_LOCK = threading.Lock()
+MAX_REGISTRY_ITEMS = 30
 
 # yt-dlp format selector favoring single-file H.264/AAC MP4 or HLS streams that Roku supports natively.
 FORMAT_SELECTORS = {
@@ -45,11 +66,14 @@ FORMAT_SELECTORS = {
         "best[protocol^=m3u8][acodec!=none][vcodec!=none]/"
         "best[protocol^=m3u8]/"
         "best[acodec!=none][vcodec!=none]/"
+        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+        "bestvideo+bestaudio/"
         "best"
     ),
     "mp4": (
         "best[ext=mp4][vcodec^=avc1][acodec!=none]/"
         "best[ext=mp4][acodec!=none][vcodec!=none]/"
+        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
         "best[acodec!=none][vcodec!=none]/best"
     ),
     "hls": (
@@ -77,6 +101,42 @@ ALLOWED_ROKU_KEYS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Capabilities & Helpers
+# ---------------------------------------------------------------------------
+
+def get_capabilities() -> dict[str, bool]:
+    has_ytdlp = bool(shutil.which("yt-dlp"))
+    if not has_ytdlp:
+        try:
+            import yt_dlp  # noqa: F401
+            has_ytdlp = True
+        except ImportError:
+            pass
+
+    has_streamlink = bool(shutil.which("streamlink"))
+    if not has_streamlink:
+        try:
+            import streamlink  # noqa: F401
+            has_streamlink = True
+        except ImportError:
+            pass
+
+    has_playwright = False
+    try:
+        import playwright  # noqa: F401
+        has_playwright = True
+    except ImportError:
+        pass
+
+    return {
+        "yt_dlp": has_ytdlp,
+        "streamlink": has_streamlink,
+        "ffmpeg": bool(shutil.which("ffmpeg")),
+        "playwright": has_playwright,
+    }
+
+
 def validate_ip(ip_str: str) -> str:
     ip_str = ip_str.strip()
     try:
@@ -98,8 +158,28 @@ def get_local_ip_for_target(target_ip: str) -> str:
         sock.close()
 
 
+def detect_video_format(stream_url: str, ext: str = "", protocol: str = "") -> str:
+    """Map stream/format info to Roku Play On Roku's videoFormat parameter."""
+    lower_url = stream_url.lower()
+    lower_ext = (ext or "").lower().lstrip(".")
+    lower_proto = (protocol or "").lower()
+
+    if "m3u8" in lower_proto or ".m3u8" in lower_url or lower_ext == "m3u8":
+        return "hls"
+    if "dash" in lower_proto or ".mpd" in lower_url or lower_ext == "mpd":
+        return "dash"
+    if lower_ext in {"mp4", "m4v", "mov"}:
+        return "mp4"
+    if lower_ext in {"mkv", "webm"}:
+        return "mkv"
+    return "mp4"
+
+
+# ---------------------------------------------------------------------------
+# Roku Discovery & ECP Control
+# ---------------------------------------------------------------------------
+
 def query_roku_device_info(ip: str, timeout: float = 2.0) -> dict[str, str]:
-    """Fetch friendly name and model from a Roku's ECP /query/device-info endpoint."""
     info = {"ip": ip, "name": f"Roku ({ip})", "model": ""}
     url = f"http://{ip}:{ROKU_ECP_PORT}/query/device-info"
     try:
@@ -120,7 +200,6 @@ def query_roku_device_info(ip: str, timeout: float = 2.0) -> dict[str, str]:
 
 
 def discover_rokus(timeout: float = 2.5) -> list[dict[str, str]]:
-    """Discover Roku devices on the local network via SSDP M-SEARCH."""
     ssdp_request = (
         "M-SEARCH * HTTP/1.1\r\n"
         "HOST: 239.255.255.250:1900\r\n"
@@ -154,28 +233,296 @@ def discover_rokus(timeout: float = 2.5) -> list[dict[str, str]]:
     finally:
         sock.close()
 
-    devices = [query_roku_device_info(ip) for ip in sorted(found_ips)]
-    return devices
+    return [query_roku_device_info(ip) for ip in sorted(found_ips)]
 
 
-def detect_video_format(stream_url: str, ext: str = "", protocol: str = "") -> str:
-    """Map yt-dlp format/protocol info to Roku Play On Roku's videoFormat parameter."""
-    lower_url = stream_url.lower()
-    lower_ext = (ext or "").lower()
-    lower_proto = (protocol or "").lower()
+def detect_native_roku_app(page_url: str) -> dict[str, str] | None:
+    """Detect URLs that can be deep-linked directly into an official Roku channel."""
+    parsed = urllib.parse.urlparse(page_url.strip())
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www.") or host.startswith("m."):
+        host = host.split(".", 1)[1]
 
-    if "m3u8" in lower_proto or ".m3u8" in lower_url or lower_ext == "m3u8":
-        return "hls"
-    if "dash" in lower_proto or ".mpd" in lower_url or lower_ext == "mpd":
-        return "dash"
-    if lower_ext in {"mp4", "m4v", "mov"}:
-        return "mp4"
-    if lower_ext in {"mkv", "webm"}:
-        return "mkv"
-    return "mp4"
+    # YouTube
+    yt_id = None
+    if host == "youtu.be":
+        parts = [p for p in parsed.path.split("/") if p]
+        if parts:
+            yt_id = parts[0]
+    elif host == "youtube.com":
+        if parsed.path == "/watch":
+            qs = urllib.parse.parse_qs(parsed.query)
+            yt_id = (qs.get("v") or [None])[0]
+        else:
+            m = re.match(r"^/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})", parsed.path)
+            if m:
+                yt_id = m.group(1)
+    if yt_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", yt_id):
+        return {
+            "app_name": "YouTube",
+            "app_id": ROKU_NATIVE_APPS["youtube"],
+            "content_id": yt_id,
+            "media_type": "",
+            "title": f"YouTube Video ({yt_id})",
+            "thumbnail": f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg",
+        }
+
+    # Vimeo
+    if host == "vimeo.com":
+        m = re.match(r"^/(?:video/)?(\d+)", parsed.path)
+        if m:
+            vid = m.group(1)
+            return {
+                "app_name": "Vimeo",
+                "app_id": ROKU_NATIVE_APPS["vimeo"],
+                "content_id": vid,
+                "media_type": "shortFormVideo",
+                "title": f"Vimeo Video ({vid})",
+                "thumbnail": "",
+            }
+
+    # Tubi
+    if host == "tubitv.com":
+        m = re.match(r"^/(movies|tv-shows)/(\d+)", parsed.path)
+        if m:
+            kind, cid = m.group(1), m.group(2)
+            return {
+                "app_name": "Tubi",
+                "app_id": ROKU_NATIVE_APPS["tubi"],
+                "content_id": cid,
+                "media_type": "movie" if kind == "movies" else "episode",
+                "title": f"Tubi ({cid})",
+                "thumbnail": "",
+            }
+
+    return None
 
 
-def _extract_with_python_api(page_url: str, format_selector: str) -> dict[str, Any]:
+def _roku_post(roku_ip: str, path_and_query: str) -> None:
+    roku_ip = validate_ip(roku_ip)
+    ecp_url = f"http://{roku_ip}:{ROKU_ECP_PORT}{path_and_query}"
+    req = urllib.request.Request(ecp_url, data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"Roku returned HTTP {resp.status}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            raise RuntimeError(
+                "Roku rejected the request (HTTP 403). On your Roku, go to "
+                "Settings -> System -> Advanced system settings -> Control by mobile apps "
+                "and set it to 'Enabled' or 'Permissive'."
+            ) from exc
+        raise RuntimeError(f"Roku ECP error (HTTP {exc.code}): {exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"Could not reach Roku at {roku_ip}:{ROKU_ECP_PORT} ({exc.reason}). "
+            "Verify the IP and ensure both devices are on the same network."
+        ) from exc
+
+
+def launch_native_roku_app(roku_ip: str, app_info: dict[str, str]) -> None:
+    params: dict[str, str] = {"contentId": app_info["content_id"]}
+    if app_info.get("media_type"):
+        params["mediaType"] = app_info["media_type"]
+    qs = urllib.parse.urlencode(params)
+    _roku_post(roku_ip, f"/launch/{app_info['app_id']}?{qs}")
+
+
+def cast_to_roku(roku_ip: str, stream_url: str, title: str, video_format: str) -> None:
+    params = urllib.parse.urlencode(
+        {
+            "t": "v",
+            "u": stream_url,
+            "k": "(null)",
+            "videoName": title[:120],
+            "videoFormat": video_format,
+        }
+    )
+    _roku_post(roku_ip, f"/input/{PLAY_ON_ROKU_APP_ID}?{params}")
+
+
+def send_roku_keypress(roku_ip: str, key: str) -> None:
+    if key not in ALLOWED_ROKU_KEYS:
+        raise ValueError(f"Unsupported Roku key: {key!r}")
+    _roku_post(roku_ip, f"/keypress/{urllib.parse.quote(key)}")
+
+
+# ---------------------------------------------------------------------------
+# ffmpeg Live HLS Remuxer
+# ---------------------------------------------------------------------------
+
+def probe_media_codecs(input_path_or_url: str) -> tuple[str, str]:
+    """Return (video_codec, audio_codec) via ffprobe, or ('', '') on failure."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return ("", "")
+    try:
+        proc = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v", "error",
+                "-show_entries", "stream=codec_type,codec_name",
+                "-of", "json",
+                input_path_or_url,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        if proc.returncode != 0:
+            return ("", "")
+        data = json.loads(proc.stdout)
+        vcodec = ""
+        acodec = ""
+        for s in data.get("streams", []):
+            if s.get("codec_type") == "video" and not vcodec:
+                vcodec = (s.get("codec_name") or "").lower()
+            elif s.get("codec_type") == "audio" and not acodec:
+                acodec = (s.get("codec_name") or "").lower()
+        return (vcodec, acodec)
+    except Exception:
+        return ("", "")
+
+
+class HlsRemuxManager:
+    """Manages an on-the-fly ffmpeg HLS remux/transcode job for Roku playback."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._job_id: str | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._dir: Path | None = None
+
+    def stop_current(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.terminate()
+                self._proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
+            self._proc = None
+        if self._dir is not None:
+            shutil.rmtree(self._dir, ignore_errors=True)
+            self._dir = None
+        self._job_id = None
+
+    def get_file(self, job_id: str, filename: str) -> Path | None:
+        if "/" in filename or "\\" in filename or ".." in filename:
+            return None
+        with self._lock:
+            if job_id != self._job_id or self._dir is None:
+                return None
+            target = (self._dir / filename).resolve()
+            if target.parent != self._dir.resolve() or not target.is_file():
+                return None
+            return target
+
+    def start_job(
+        self,
+        video_input: str,
+        audio_input: str | None = None,
+        headers: dict[str, str] | None = None,
+        is_local: bool = False,
+    ) -> str:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if not ffmpeg_bin:
+            raise RuntimeError("ffmpeg is not installed on this machine, so remuxing is unavailable.")
+
+        vcodec, acodec = ("", "")
+        if is_local:
+            vcodec, acodec = probe_media_codecs(video_input)
+
+        # Roku natively handles H.264 + AAC in MPEG-TS HLS. Copy when already compatible; transcode otherwise.
+        if vcodec in {"h264", "avc1"} or (not is_local and not vcodec):
+            v_args = ["-c:v", "copy"]
+        else:
+            v_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+
+        if acodec == "aac":
+            a_args = ["-c:a", "copy"]
+        else:
+            a_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+
+        header_lines = ""
+        if headers and not is_local:
+            header_lines = "".join(
+                f"{k}: {v}\r\n"
+                for k, v in headers.items()
+                if k.lower() not in {"host", "accept-encoding"}
+            )
+
+        with self._lock:
+            self._stop_locked()
+            job_id = uuid.uuid4().hex[:10]
+            out_dir = Path(tempfile.mkdtemp(prefix=f"roku_hls_{job_id}_"))
+            playlist = out_dir / "index.m3u8"
+            seg_pattern = str(out_dir / "seg_%05d.ts")
+
+            cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y"]
+            if header_lines:
+                cmd += ["-headers", header_lines]
+            cmd += ["-i", video_input]
+
+            if audio_input:
+                if header_lines:
+                    cmd += ["-headers", header_lines]
+                cmd += ["-i", audio_input, "-map", "0:v:0", "-map", "1:a:0"]
+            else:
+                cmd += ["-map", "0:v:0?", "-map", "0:a:0?"]
+
+            cmd += (
+                v_args
+                + a_args
+                + [
+                    "-f", "hls",
+                    "-hls_time", "4",
+                    "-hls_list_size", "0",
+                    "-hls_flags", "independent_segments",
+                    "-hls_segment_filename", seg_pattern,
+                    str(playlist),
+                ]
+            )
+
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            self._job_id = job_id
+            self._proc = proc
+            self._dir = out_dir
+
+        # Wait until ffmpeg writes the playlist + first segment so Roku can start cleanly
+        deadline = time.monotonic() + 14.0
+        while time.monotonic() < deadline:
+            if playlist.is_file() and any(out_dir.glob("seg_*.ts")):
+                return job_id
+            if proc.poll() is not None:
+                err = (proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else "").strip()
+                self.stop_current()
+                raise RuntimeError(f"ffmpeg failed to remux stream: {err or 'unknown error'}")
+            time.sleep(0.25)
+
+        if playlist.is_file():
+            return job_id
+
+        self.stop_current()
+        raise RuntimeError("Timed out waiting for ffmpeg to prepare HLS stream.")
+
+
+HLS_MANAGER = HlsRemuxManager()
+atexit.register(HLS_MANAGER.stop_current)
+
+
+# ---------------------------------------------------------------------------
+# Extractors: yt-dlp, Streamlink, Playwright (optional)
+# ---------------------------------------------------------------------------
+
+def _extract_ytdlp_python(page_url: str, format_selector: str) -> dict[str, Any]:
     import yt_dlp  # type: ignore
 
     ydl_opts = {
@@ -196,28 +543,26 @@ def _extract_with_python_api(page_url: str, format_selector: str) -> dict[str, A
         return info
 
 
-def _extract_with_cli(page_url: str, format_selector: str) -> dict[str, Any]:
+def _extract_ytdlp_cli(page_url: str, format_selector: str) -> dict[str, Any]:
     yt_dlp_bin = shutil.which("yt-dlp")
     if not yt_dlp_bin:
-        raise RuntimeError(
-            "yt-dlp is not installed. Install it with `pip install yt-dlp` "
-            "(or install the `yt-dlp` binary on your PATH) and restart."
-        )
-
-    cmd = [
-        yt_dlp_bin,
-        "--dump-single-json",
-        "--no-playlist",
-        "--no-warnings",
-        "-f",
-        format_selector,
-        page_url,
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        raise RuntimeError("yt-dlp is not installed. Run `pip install yt-dlp`.")
+    proc = subprocess.run(
+        [
+            yt_dlp_bin,
+            "--dump-single-json",
+            "--no-playlist",
+            "--no-warnings",
+            "-f", format_selector,
+            page_url,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "yt-dlp failed").strip()
         raise RuntimeError(f"yt-dlp error: {err}")
-
     info = json.loads(proc.stdout)
     if "entries" in info and info["entries"]:
         info = next((e for e in info["entries"] if e), None)
@@ -226,21 +571,15 @@ def _extract_with_cli(page_url: str, format_selector: str) -> dict[str, Any]:
     return info
 
 
-def extract_stream(page_url: str, quality_mode: str = "auto") -> dict[str, Any]:
-    """Use yt-dlp (Python module if available, else CLI) to extract a direct stream URL."""
-    parsed = urllib.parse.urlparse(page_url.strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("Please enter a valid http:// or https:// URL.")
-
+def extract_with_ytdlp(page_url: str, quality_mode: str = "auto") -> dict[str, Any]:
     format_selector = FORMAT_SELECTORS.get(quality_mode, FORMAT_SELECTORS["auto"])
-
     try:
-        info = _extract_with_python_api(page_url, format_selector)
+        info = _extract_ytdlp_python(page_url, format_selector)
     except ImportError:
-        info = _extract_with_cli(page_url, format_selector)
+        info = _extract_ytdlp_cli(page_url, format_selector)
 
-    # yt-dlp puts the selected stream URL on `url`, or in `requested_formats` if merged
     stream_url = info.get("url")
+    audio_url = None
     ext = info.get("ext", "")
     protocol = info.get("protocol", "")
     headers = dict(info.get("http_headers") or {})
@@ -251,145 +590,316 @@ def extract_stream(page_url: str, quality_mode: str = "auto") -> dict[str, Any]:
     )
 
     if not stream_url and info.get("requested_formats"):
-        # Fallback if yt-dlp chose split streams despite format selector
-        chosen = info["requested_formats"][0]
-        stream_url = chosen.get("url")
-        ext = chosen.get("ext", ext)
-        protocol = chosen.get("protocol", protocol)
-        headers = dict(chosen.get("http_headers") or headers)
+        req_fmts = info["requested_formats"]
+        stream_url = req_fmts[0].get("url")
+        ext = req_fmts[0].get("ext", ext)
+        protocol = req_fmts[0].get("protocol", protocol)
+        headers = dict(req_fmts[0].get("http_headers") or headers)
+        if len(req_fmts) > 1:
+            audio_url = req_fmts[1].get("url")
 
     if not stream_url:
-        raise RuntimeError("Could not find a direct video stream URL for that page.")
-
-    video_format = detect_video_format(stream_url, ext=ext, protocol=protocol)
+        raise RuntimeError("yt-dlp could not find a direct video stream URL for that page.")
 
     return {
         "title": info.get("title") or "Untitled Video",
         "stream_url": stream_url,
-        "video_format": video_format,
+        "audio_url": audio_url,
+        "video_format": detect_video_format(stream_url, ext=ext, protocol=protocol),
         "ext": ext,
         "protocol": protocol,
         "resolution": resolution,
         "thumbnail": info.get("thumbnail") or "",
-        "duration": info.get("duration"),
         "http_headers": headers,
+        "source": "yt-dlp",
     }
 
 
+def extract_with_streamlink(page_url: str) -> dict[str, Any]:
+    """Use Streamlink to extract a live/HLS stream URL (great for Twitch, Kick, live TV)."""
+    try:
+        import streamlink  # type: ignore
+
+        session = streamlink.Streamlink()
+        streams = session.streams(page_url)
+        if not streams:
+            raise RuntimeError("Streamlink found no playable streams for that URL.")
+        chosen_name = "best" if "best" in streams else next(iter(streams))
+        stream_obj = streams[chosen_name]
+        stream_url = getattr(stream_obj, "url", None) or stream_obj.to_url()
+        headers = dict(session.http.headers) if hasattr(session, "http") else {}
+        return {
+            "title": f"Live Stream ({urllib.parse.urlparse(page_url).hostname or 'Streamlink'})",
+            "stream_url": stream_url,
+            "audio_url": None,
+            "video_format": detect_video_format(stream_url),
+            "ext": "m3u8" if ".m3u8" in stream_url.lower() else "mp4",
+            "protocol": "m3u8" if ".m3u8" in stream_url.lower() else "http",
+            "resolution": chosen_name,
+            "thumbnail": "",
+            "http_headers": headers,
+            "source": "streamlink",
+        }
+    except ImportError:
+        sl_bin = shutil.which("streamlink")
+        if not sl_bin:
+            raise RuntimeError("Streamlink is not installed. Run `pip install streamlink`.")
+        proc = subprocess.run(
+            [sl_bin, "--stream-url", page_url, "best"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            err = (proc.stderr or proc.stdout or "Streamlink failed").strip()
+            raise RuntimeError(f"Streamlink error: {err}")
+        stream_url = proc.stdout.strip().splitlines()[-1]
+        return {
+            "title": f"Live Stream ({urllib.parse.urlparse(page_url).hostname or 'Streamlink'})",
+            "stream_url": stream_url,
+            "audio_url": None,
+            "video_format": detect_video_format(stream_url),
+            "ext": "m3u8" if ".m3u8" in stream_url.lower() else "mp4",
+            "protocol": "m3u8" if ".m3u8" in stream_url.lower() else "http",
+            "resolution": "best",
+            "thumbnail": "",
+            "http_headers": {},
+            "source": "streamlink",
+        }
+
+
+def extract_with_playwright(page_url: str, timeout_s: float = 15.0) -> dict[str, Any]:
+    """Optional headless-browser media sniffer for JS-rendered HTML5 players."""
+    try:
+        from playwright.sync_api import sync_playwright  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "Playwright is not installed. To enable the browser stream detector, run: "
+            "`pip install playwright && playwright install chromium`"
+        ) from exc
+
+    found: list[dict[str, Any]] = []
+    title = ""
+    user_agent = ""
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+
+            def on_response(resp: Any) -> None:
+                url = resp.url
+                ctype = (resp.headers.get("content-type") or "").lower()
+                lower = url.lower()
+                is_hls = ".m3u8" in lower or "mpegurl" in ctype
+                is_mp4 = ".mp4" in lower or "video/mp4" in ctype
+                if is_hls or is_mp4:
+                    req_headers = resp.request.headers or {}
+                    found.append(
+                        {
+                            "url": url,
+                            "video_format": "hls" if is_hls else "mp4",
+                            "headers": {
+                                k: v
+                                for k, v in req_headers.items()
+                                if k.lower() in {"referer", "origin", "user-agent", "cookie"}
+                            },
+                        }
+                    )
+
+            page.on("response", on_response)
+            page.goto(page_url, wait_until="domcontentloaded", timeout=int(timeout_s * 1000))
+            title = page.title() or ""
+            user_agent = page.evaluate("navigator.userAgent") or ""
+
+            # Wait briefly for JS players to request their manifest/video
+            deadline = time.monotonic() + min(timeout_s, 8.0)
+            while time.monotonic() < deadline and not found:
+                page.wait_for_timeout(300)
+        finally:
+            browser.close()
+
+    if not found:
+        raise RuntimeError(
+            "Playwright did not detect any .m3u8 or .mp4 stream on that page "
+            "(it may require interaction, login, or use DRM)."
+        )
+
+    # Prefer HLS manifests over individual segments/mp4s
+    hls_hits = [f for f in found if f["video_format"] == "hls"]
+    chosen = hls_hits[0] if hls_hits else found[0]
+    headers = dict(chosen["headers"])
+    headers.setdefault("Referer", page_url)
+    if user_agent:
+        headers.setdefault("User-Agent", user_agent)
+
+    return {
+        "title": title or (urllib.parse.urlparse(page_url).hostname or "Web Video"),
+        "stream_url": chosen["url"],
+        "audio_url": None,
+        "video_format": chosen["video_format"],
+        "ext": "m3u8" if chosen["video_format"] == "hls" else "mp4",
+        "protocol": "m3u8" if chosen["video_format"] == "hls" else "http",
+        "resolution": "Detected via Browser",
+        "thumbnail": "",
+        "http_headers": headers,
+        "source": "playwright",
+    }
+
+
+def extract_stream(
+    page_url: str,
+    extractor_mode: str = "auto",
+    quality_mode: str = "auto",
+) -> dict[str, Any]:
+    parsed = urllib.parse.urlparse(page_url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Please enter a valid http:// or https:// URL.")
+
+    if extractor_mode == "direct":
+        return {
+            "title": parsed.path.rsplit("/", 1)[-1] or "Direct Stream",
+            "stream_url": page_url.strip(),
+            "audio_url": None,
+            "video_format": detect_video_format(page_url),
+            "ext": Path(parsed.path).suffix.lstrip("."),
+            "protocol": "",
+            "resolution": "Direct URL",
+            "thumbnail": "",
+            "http_headers": {},
+            "source": "direct",
+        }
+
+    if extractor_mode == "streamlink":
+        return extract_with_streamlink(page_url)
+
+    if extractor_mode == "playwright":
+        return extract_with_playwright(page_url)
+
+    if extractor_mode == "ytdlp":
+        return extract_with_ytdlp(page_url, quality_mode=quality_mode)
+
+    # Auto mode: try yt-dlp first, then fall back to Streamlink
+    errors: list[str] = []
+    try:
+        return extract_with_ytdlp(page_url, quality_mode=quality_mode)
+    except Exception as exc:
+        errors.append(f"yt-dlp: {exc}")
+
+    try:
+        return extract_with_streamlink(page_url)
+    except Exception as exc:
+        errors.append(f"streamlink: {exc}")
+
+    raise RuntimeError("Could not extract stream. " + " | ".join(errors))
+
+
+# ---------------------------------------------------------------------------
+# M3U / IPTV Playlist Parser
+# ---------------------------------------------------------------------------
+
+def parse_m3u_playlist(text: str, max_items: int = 1500) -> list[dict[str, str]]:
+    channels: list[dict[str, str]] = []
+    current_meta: dict[str, str] | None = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#EXTINF:"):
+            logo_m = re.search(r'tvg-logo="([^"]*)"', line)
+            group_m = re.search(r'group-title="([^"]*)"', line)
+            name = line.rsplit(",", 1)[-1].strip() if "," in line else "Untitled Channel"
+            current_meta = {
+                "name": name or "Untitled Channel",
+                "group": group_m.group(1).strip() if group_m else "",
+                "logo": logo_m.group(1).strip() if logo_m else "",
+            }
+        elif not line.startswith("#"):
+            if line.startswith(("http://", "https://")):
+                meta = current_meta or {"name": line.rsplit("/", 1)[-1] or "Stream", "group": "", "logo": ""}
+                channels.append(
+                    {
+                        "name": meta["name"],
+                        "group": meta["group"],
+                        "logo": meta["logo"],
+                        "url": line,
+                    }
+                )
+                current_meta = None
+                if len(channels) >= max_items:
+                    break
+    return channels
+
+
+# ---------------------------------------------------------------------------
+# Local File Registry & Proxy Registry
+# ---------------------------------------------------------------------------
+
 def register_proxy_stream(stream_info: dict[str, Any]) -> str:
-    """Register a stream in memory for local proxying to Roku."""
     stream_id = uuid.uuid4().hex[:12]
-    with PROXY_LOCK:
-        if len(PROXY_STREAMS) >= MAX_PROXY_STREAMS:
-            oldest_key = next(iter(PROXY_STREAMS))
-            PROXY_STREAMS.pop(oldest_key, None)
+    with REGISTRY_LOCK:
+        if len(PROXY_STREAMS) >= MAX_REGISTRY_ITEMS:
+            PROXY_STREAMS.pop(next(iter(PROXY_STREAMS)), None)
         PROXY_STREAMS[stream_id] = {
             "url": stream_info["stream_url"],
             "headers": stream_info.get("http_headers") or {},
             "video_format": stream_info.get("video_format", "mp4"),
-            "created_at": time.time(),
         }
     return stream_id
 
 
-def extract_youtube_id(page_url: str) -> str | None:
-    """Extract a YouTube video ID from common youtube.com / youtu.be URLs."""
-    parsed = urllib.parse.urlparse(page_url.strip())
-    host = (parsed.hostname or "").lower()
-    if host.startswith("www.") or host.startswith("m."):
-        host = host.split(".", 1)[1]
-
-    video_id = None
-    if host == "youtu.be":
-        parts = [p for p in parsed.path.split("/") if p]
-        if parts:
-            video_id = parts[0]
-    elif host == "youtube.com":
-        if parsed.path == "/watch":
-            qs = urllib.parse.parse_qs(parsed.query)
-            video_id = (qs.get("v") or [None])[0]
-        else:
-            m = re.match(r"^/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})", parsed.path)
-            if m:
-                video_id = m.group(1)
-
-    if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
-        return video_id
-    return None
+def register_local_file(path: Path) -> str:
+    token = uuid.uuid4().hex[:12]
+    with REGISTRY_LOCK:
+        if len(LOCAL_FILES) >= MAX_REGISTRY_ITEMS:
+            LOCAL_FILES.pop(next(iter(LOCAL_FILES)), None)
+        LOCAL_FILES[token] = path
+    return token
 
 
-def cast_youtube_to_roku(roku_ip: str, video_id: str) -> None:
-    """Launch a YouTube video directly in Roku's native YouTube channel (837)."""
-    roku_ip = validate_ip(roku_ip)
-    params = urllib.parse.urlencode({"contentId": video_id, "mediaType": "live"})
-    # Roku's YouTube channel accepts contentId=<id> via /launch/837
-    ecp_url = f"http://{roku_ip}:{ROKU_ECP_PORT}/launch/{YOUTUBE_ROKU_APP_ID}?contentId={urllib.parse.quote(video_id)}"
-    req = urllib.request.Request(ecp_url, data=b"", method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"Roku returned HTTP {resp.status}")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 403:
-            raise RuntimeError(
-                "Roku rejected the request (HTTP 403). On your Roku, go to "
-                "Settings -> System -> Advanced system settings -> Control by mobile apps "
-                "and set it to 'Enabled' or 'Permissive'."
-            ) from exc
-        raise RuntimeError(f"Roku ECP error (HTTP {exc.code}): {exc.reason}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"Could not reach Roku at {roku_ip}:{ROKU_ECP_PORT} ({exc.reason}). "
-            "Verify the IP and ensure both devices are on the same network."
-        ) from exc
+def list_local_directory(dir_str: str | None) -> dict[str, Any]:
+    if dir_str and dir_str.strip():
+        target = Path(dir_str.strip()).expanduser()
+    else:
+        videos = Path.home() / "Videos"
+        target = videos if videos.is_dir() else Path.home()
+
+    if not target.exists() or not target.is_dir():
+        raise ValueError(f"Directory not found: {target}")
+
+    resolved = target.resolve()
+    folders: list[dict[str, str]] = []
+    files: list[dict[str, Any]] = []
+
+    for entry in sorted(resolved.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+        if entry.name.startswith("."):
+            continue
+        try:
+            if entry.is_dir():
+                folders.append({"name": entry.name, "path": str(entry)})
+            elif entry.is_file() and entry.suffix.lower() in VIDEO_EXTENSIONS:
+                st = entry.stat()
+                files.append(
+                    {
+                        "name": entry.name,
+                        "path": str(entry),
+                        "size_mb": round(st.st_size / (1024 * 1024), 1),
+                        "ext": entry.suffix.lower().lstrip("."),
+                        "needs_remux": entry.suffix.lower() not in DIRECT_ROKU_EXTENSIONS,
+                    }
+                )
+        except OSError:
+            continue
+
+    parent = str(resolved.parent) if resolved.parent != resolved else ""
+    return {"dir": str(resolved), "parent": parent, "folders": folders, "files": files}
 
 
-def cast_to_roku(roku_ip: str, stream_url: str, title: str, video_format: str) -> None:
-    """Send a direct video stream URL to Roku via ECP Play On Roku (15985)."""
-    roku_ip = validate_ip(roku_ip)
-    params = urllib.parse.urlencode(
-        {
-            "t": "v",
-            "u": stream_url,
-            "k": "(null)",
-            "videoName": title[:120],
-            "videoFormat": video_format,
-        }
-    )
-    ecp_url = f"http://{roku_ip}:{ROKU_ECP_PORT}/input/{PLAY_ON_ROKU_APP_ID}?{params}"
-    req = urllib.request.Request(ecp_url, data=b"", method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"Roku returned HTTP {resp.status}")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 403:
-            raise RuntimeError(
-                "Roku rejected the request (HTTP 403). On your Roku, go to "
-                "Settings -> System -> Advanced system settings -> Control by mobile apps "
-                "and set it to 'Enabled' or 'Permissive'."
-            ) from exc
-        raise RuntimeError(f"Roku ECP error (HTTP {exc.code}): {exc.reason}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"Could not reach Roku at {roku_ip}:{ROKU_ECP_PORT} ({exc.reason}). "
-            "Verify the IP and ensure both devices are on the same network."
-        ) from exc
-
-
-def send_roku_keypress(roku_ip: str, key: str) -> None:
-    roku_ip = validate_ip(roku_ip)
-    if key not in ALLOWED_ROKU_KEYS:
-        raise ValueError(f"Unsupported Roku key: {key!r}")
-    url = f"http://{roku_ip}:{ROKU_ECP_PORT}/keypress/{urllib.parse.quote(key)}"
-    req = urllib.request.Request(url, data=b"", method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=4) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"Roku returned HTTP {resp.status}")
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Could not send keypress to Roku at {roku_ip}: {exc.reason}") from exc
-
+# ---------------------------------------------------------------------------
+# Web UI HTML
+# ---------------------------------------------------------------------------
 
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -401,6 +911,7 @@ HTML_PAGE = """<!DOCTYPE html>
     :root {
       --bg: #0f1117;
       --card: #181b24;
+      --card2: #12151e;
       --border: #2a2f3d;
       --text: #eef1f7;
       --muted: #9aa3b2;
@@ -418,98 +929,99 @@ HTML_PAGE = """<!DOCTYPE html>
       min-height: 100vh;
       display: flex;
       justify-content: center;
-      padding: 28px 16px;
+      padding: 24px 16px 40px;
     }
     .container {
       width: 100%;
-      max-width: 680px;
+      max-width: 740px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 16px;
     }
-    h1 {
-      margin: 0;
-      font-size: 1.55rem;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    .subtitle {
-      margin: 4px 0 0;
+    h1 { margin: 0; font-size: 1.55rem; }
+    .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
+    .badges { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .badge {
+      font-size: 0.74rem;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
       color: var(--muted);
-      font-size: 0.92rem;
     }
+    .badge.ok { border-color: #245c3e; color: #8af0b4; background: #142a1f; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 18px;
+      padding: 16px 18px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
     label {
       display: block;
-      font-size: 0.85rem;
+      font-size: 0.83rem;
       color: var(--muted);
-      margin-bottom: 6px;
+      margin-bottom: 5px;
       font-weight: 500;
     }
-    input[type="text"], input[type="url"], select {
+    input[type="text"], input[type="url"], select, textarea {
       width: 100%;
-      padding: 10px 12px;
+      padding: 9px 12px;
       border-radius: 9px;
       border: 1px solid var(--border);
       background: #10131a;
       color: var(--text);
-      font-size: 0.95rem;
+      font-size: 0.92rem;
       outline: none;
+      font-family: inherit;
     }
-    input:focus, select:focus {
-      border-color: var(--accent);
-    }
-    .row {
-      display: flex;
-      gap: 10px;
-      align-items: flex-end;
-      flex-wrap: wrap;
-    }
-    .grow { flex: 1; min-width: 200px; }
+    textarea { min-height: 76px; resize: vertical; font-family: ui-monospace, monospace; font-size: 0.8rem; }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+    .grow { flex: 1; min-width: 180px; }
     button {
       border: none;
       border-radius: 9px;
-      padding: 10px 16px;
-      font-size: 0.93rem;
+      padding: 9px 14px;
+      font-size: 0.9rem;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.15s, opacity 0.15s;
     }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
-    .btn-primary {
-      background: var(--accent);
-      color: #fff;
-    }
+    .btn-primary { background: var(--accent); color: #fff; }
     .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
-    .btn-secondary {
-      background: #262b38;
-      color: var(--text);
-      border: 1px solid var(--border);
-    }
+    .btn-secondary { background: #262b38; color: var(--text); border: 1px solid var(--border); }
     .btn-secondary:hover:not(:disabled) { background: #313748; }
+    .btn-sm { padding: 6px 10px; font-size: 0.8rem; }
+    .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      padding: 7px 14px;
+      border-radius: 8px;
+    }
+    .tab-btn.active { background: #262b38; color: var(--text); border-color: var(--border); }
+    .tab-panel { display: none; flex-direction: column; gap: 12px; }
+    .tab-panel.active { display: flex; }
     .checkbox-row {
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       color: var(--muted);
       cursor: pointer;
       user-select: none;
+      margin: 0;
     }
     .checkbox-row input { width: auto; accent-color: var(--accent); }
     .status {
       padding: 10px 12px;
       border-radius: 9px;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       display: none;
       line-height: 1.4;
       word-break: break-word;
@@ -518,11 +1030,7 @@ HTML_PAGE = """<!DOCTYPE html>
     .status.info { background: #1c2438; border: 1px solid #30446e; color: #b7d0ff; }
     .status.ok { background: #142a1f; border: 1px solid #245c3e; color: #8af0b4; }
     .status.err { background: #2e161b; border: 1px solid #6e2835; color: #ff9aa5; }
-    .now-playing {
-      display: none;
-      gap: 14px;
-      align-items: flex-start;
-    }
+    .now-playing { display: none; gap: 14px; align-items: flex-start; }
     .now-playing.show { display: flex; }
     .thumb {
       width: 120px;
@@ -534,11 +1042,11 @@ HTML_PAGE = """<!DOCTYPE html>
       flex-shrink: 0;
     }
     .meta { min-width: 0; flex: 1; }
-    .meta-title { font-weight: 600; font-size: 0.98rem; margin-bottom: 4px; }
-    .meta-sub { font-size: 0.82rem; color: var(--muted); margin-bottom: 6px; }
+    .meta-title { font-weight: 600; font-size: 0.96rem; margin-bottom: 4px; }
+    .meta-sub { font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
     .stream-url {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       color: #a9b4c9;
       background: #10131a;
       border: 1px solid var(--border);
@@ -547,23 +1055,42 @@ HTML_PAGE = """<!DOCTYPE html>
       overflow-x: auto;
       white-space: nowrap;
     }
+    .list-box {
+      max-height: 290px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--card2);
+      display: flex;
+      flex-direction: column;
+    }
+    .list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-bottom: 1px solid #1f2431;
+      font-size: 0.86rem;
+    }
+    .list-item:last-child { border-bottom: none; }
+    .list-item-main { min-width: 0; flex: 1; }
+    .list-item-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+    .list-item-sub { font-size: 0.76rem; color: var(--muted); }
     .remote-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
       gap: 8px;
     }
-    .hint {
-      font-size: 0.8rem;
-      color: var(--muted);
-      line-height: 1.45;
-    }
+    .hint { font-size: 0.79rem; color: var(--muted); line-height: 1.45; }
   </style>
 </head>
 <body>
   <div class="container">
     <div>
       <h1>Roku Stream Caster</h1>
-      <p class="subtitle">Paste a website URL, extract the direct video stream with <code>yt-dlp</code>, and cast it to your Roku.</p>
+      <p class="subtitle">Cast web videos, live streams, local files, and IPTV playlists to your Roku.</p>
+      <div id="capBadges" class="badges"></div>
     </div>
 
     <div class="card">
@@ -576,7 +1103,6 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
         <button id="scanBtn" class="btn-secondary" type="button">Scan Network</button>
       </div>
-
       <div>
         <label for="rokuIp">Roku IP Address</label>
         <input id="rokuIp" type="text" placeholder="e.g. 192.168.1.42" autocomplete="off" />
@@ -584,40 +1110,104 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <div>
-        <label for="videoUrl">Website or Video URL</label>
-        <input id="videoUrl" type="url" placeholder="https://..." autocomplete="off" />
+      <div class="tabs">
+        <button class="tab-btn active" type="button" data-tab="web">Web URL / Live</button>
+        <button class="tab-btn" type="button" data-tab="local">Local Files</button>
+        <button class="tab-btn" type="button" data-tab="iptv">IPTV / M3U</button>
       </div>
 
-      <div class="row">
-        <div class="grow">
-          <label for="qualityMode">Stream Format Preference</label>
-          <select id="qualityMode">
-            <option value="auto">Auto (Best Roku-compatible MP4 or HLS)</option>
-            <option value="mp4">Prefer Direct MP4</option>
-            <option value="hls">Prefer HLS (.m3u8)</option>
-          </select>
+      <!-- TAB 1: WEB URL -->
+      <div id="tab-web" class="tab-panel active">
+        <div>
+          <label for="videoUrl">Website, Live Stream, or Direct Media URL</label>
+          <input id="videoUrl" type="url" placeholder="https://..." autocomplete="off" />
+        </div>
+
+        <div class="row">
+          <div class="grow">
+            <label for="extractorMode">Source Extractor</label>
+            <select id="extractorMode">
+              <option value="auto">Auto (yt-dlp &rarr; Streamlink fallback)</option>
+              <option value="ytdlp">yt-dlp (YouTube, Vimeo, Archive.org, 1000+ sites)</option>
+              <option value="streamlink">Streamlink (Live streams: Twitch, Kick, public TV)</option>
+              <option value="playwright">Browser Sniffer (Playwright — optional)</option>
+              <option value="direct">Direct Stream URL (skip extractor: .mp4 / .m3u8)</option>
+            </select>
+          </div>
+          <div class="grow">
+            <label for="qualityMode">Format Preference</label>
+            <select id="qualityMode">
+              <option value="auto">Auto (Best MP4 or HLS)</option>
+              <option value="mp4">Prefer Direct MP4</option>
+              <option value="hls">Prefer HLS (.m3u8)</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="nativeApp" type="checkbox" checked />
+          <span>Launch native Roku app when available (YouTube, Vimeo, Tubi)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="forceRemux" type="checkbox" />
+          <span>Remux through ffmpeg to local HLS (fixes split audio/video or unsupported containers)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="useProxy" type="checkbox" />
+          <span>Proxy stream through this computer (forwards Referer / User-Agent headers)</span>
+        </label>
+
+        <div id="refererWrap" style="display:none">
+          <label for="customReferer">Optional Referer Header</label>
+          <input id="customReferer" type="url" placeholder="https://example.com/" autocomplete="off" />
+        </div>
+
+        <div class="row">
+          <button id="castBtn" class="btn-primary" type="button">Extract &amp; Cast to Roku</button>
+          <button id="extractBtn" class="btn-secondary" type="button">Extract Only</button>
         </div>
       </div>
 
-      <label class="checkbox-row">
-        <input id="directMode" type="checkbox" />
-        <span>Direct stream URL (skip yt-dlp — use for raw .mp4 or .m3u8 links)</span>
-      </label>
-
-      <label class="checkbox-row">
-        <input id="useProxy" type="checkbox" />
-        <span>Proxy stream through this computer (use if the site requires Referer/User-Agent headers)</span>
-      </label>
-
-      <div id="refererWrap" style="display:none">
-        <label for="customReferer">Optional Referer Header (for direct/proxied streams)</label>
-        <input id="customReferer" type="url" placeholder="https://example.com/" autocomplete="off" />
+      <!-- TAB 2: LOCAL FILES -->
+      <div id="tab-local" class="tab-panel">
+        <div class="row">
+          <div class="grow">
+            <label for="localDirInput">Folder on This Computer</label>
+            <input id="localDirInput" type="text" placeholder="/home/deck/Videos" />
+          </div>
+          <button id="localLoadBtn" class="btn-secondary" type="button">Open Folder</button>
+        </div>
+        <label class="checkbox-row">
+          <input id="localForceRemux" type="checkbox" />
+          <span>Force ffmpeg HLS remux (MKV/WebM/AVI are remuxed automatically)</span>
+        </label>
+        <div id="localList" class="list-box">
+          <div class="list-item"><span class="list-item-sub">Loading folder...</span></div>
+        </div>
       </div>
 
-      <div class="row">
-        <button id="castBtn" class="btn-primary" type="button">Extract &amp; Cast to Roku</button>
-        <button id="extractBtn" class="btn-secondary" type="button">Extract Only</button>
+      <!-- TAB 3: IPTV / M3U -->
+      <div id="tab-iptv" class="tab-panel">
+        <div class="row">
+          <div class="grow">
+            <label for="m3uUrlInput">M3U / M3U8 Playlist URL</label>
+            <input id="m3uUrlInput" type="url" placeholder="https://iptv-org.github.io/iptv/index.m3u" />
+          </div>
+          <button id="m3uLoadBtn" class="btn-primary" type="button">Load Playlist</button>
+        </div>
+        <div>
+          <label for="m3uRawInput">Or Paste Raw M3U Content</label>
+          <textarea id="m3uRawInput" placeholder="#EXTM3U&#10;#EXTINF:-1,Example Channel&#10;https://example.com/live.m3u8"></textarea>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <input id="m3uFilter" type="text" placeholder="Search channels by name or group..." />
+          </div>
+          <button id="m3uParseRawBtn" class="btn-secondary" type="button">Parse Pasted M3U</button>
+        </div>
+        <div id="m3uList" class="list-box">
+          <div class="list-item"><span class="list-item-sub">Load an M3U playlist URL or paste M3U text above.</span></div>
+        </div>
       </div>
 
       <div id="statusBox" class="status"></div>
@@ -645,7 +1235,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn-secondary" type="button" data-key="VolumeUp">Vol +</button>
       </div>
       <div class="hint">
-        Tip: If casting returns a 403 error, enable <strong>Settings &rarr; System &rarr; Advanced system settings &rarr; Control by mobile apps</strong> on your Roku.
+        Tip: If casting returns HTTP 403, enable <strong>Settings &rarr; System &rarr; Advanced system settings &rarr; Control by mobile apps</strong> on your Roku.
       </div>
     </div>
   </div>
@@ -654,17 +1244,13 @@ HTML_PAGE = """<!DOCTYPE html>
     const rokuSelect = document.getElementById('rokuSelect');
     const rokuIpInput = document.getElementById('rokuIp');
     const videoUrlInput = document.getElementById('videoUrl');
+    const extractorModeSelect = document.getElementById('extractorMode');
     const qualityModeSelect = document.getElementById('qualityMode');
-    const directModeCheckbox = document.getElementById('directMode');
+    const nativeAppCheckbox = document.getElementById('nativeApp');
+    const forceRemuxCheckbox = document.getElementById('forceRemux');
     const useProxyCheckbox = document.getElementById('useProxy');
     const refererWrap = document.getElementById('refererWrap');
     const customRefererInput = document.getElementById('customReferer');
-
-    function updateRefererVisibility() {
-      refererWrap.style.display = (directModeCheckbox.checked || useProxyCheckbox.checked) ? 'block' : 'none';
-    }
-    directModeCheckbox.addEventListener('change', updateRefererVisibility);
-    useProxyCheckbox.addEventListener('change', updateRefererVisibility);
     const scanBtn = document.getElementById('scanBtn');
     const castBtn = document.getElementById('castBtn');
     const extractBtn = document.getElementById('extractBtn');
@@ -674,20 +1260,53 @@ HTML_PAGE = """<!DOCTYPE html>
     const metaTitle = document.getElementById('metaTitle');
     const metaSub = document.getElementById('metaSub');
     const streamUrlBox = document.getElementById('streamUrlBox');
+    const capBadges = document.getElementById('capBadges');
+
+    // Local files elements
+    const localDirInput = document.getElementById('localDirInput');
+    const localLoadBtn = document.getElementById('localLoadBtn');
+    const localForceRemux = document.getElementById('localForceRemux');
+    const localList = document.getElementById('localList');
+    let localLoadedOnce = false;
+
+    // IPTV elements
+    const m3uUrlInput = document.getElementById('m3uUrlInput');
+    const m3uLoadBtn = document.getElementById('m3uLoadBtn');
+    const m3uRawInput = document.getElementById('m3uRawInput');
+    const m3uParseRawBtn = document.getElementById('m3uParseRawBtn');
+    const m3uFilter = document.getElementById('m3uFilter');
+    const m3uList = document.getElementById('m3uList');
+    let m3uChannels = [];
 
     // Restore last Roku IP
     const savedIp = localStorage.getItem('roku_caster_ip');
     if (savedIp) rokuIpInput.value = savedIp;
-
-    rokuIpInput.addEventListener('change', () => {
-      localStorage.setItem('roku_caster_ip', rokuIpInput.value.trim());
-    });
-
+    rokuIpInput.addEventListener('change', () => localStorage.setItem('roku_caster_ip', rokuIpInput.value.trim()));
     rokuSelect.addEventListener('change', () => {
       if (rokuSelect.value) {
         rokuIpInput.value = rokuSelect.value;
         localStorage.setItem('roku_caster_ip', rokuSelect.value);
       }
+    });
+
+    function updateRefererVisibility() {
+      refererWrap.style.display = (extractorModeSelect.value === 'direct' || useProxyCheckbox.checked) ? 'block' : 'none';
+    }
+    extractorModeSelect.addEventListener('change', updateRefererVisibility);
+    useProxyCheckbox.addEventListener('change', updateRefererVisibility);
+
+    // Tabs
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+        if (btn.dataset.tab === 'local' && !localLoadedOnce) {
+          localLoadedOnce = true;
+          loadLocalDir('');
+        }
+      });
     });
 
     function setStatus(msg, kind = 'info') {
@@ -698,9 +1317,11 @@ HTML_PAGE = """<!DOCTYPE html>
     function showMediaInfo(data) {
       metaTitle.textContent = data.title || 'Untitled Video';
       const parts = [];
+      if (data.source) parts.push('Source: ' + data.source);
       if (data.video_format) parts.push('Format: ' + data.video_format.toUpperCase());
       if (data.resolution) parts.push(data.resolution);
-      if (data.proxied) parts.push('Proxied via this PC');
+      if (data.remuxed) parts.push('ffmpeg HLS');
+      if (data.proxied) parts.push('Proxied');
       metaSub.textContent = parts.join(' • ');
       streamUrlBox.textContent = data.cast_url || data.stream_url || '';
       if (data.thumbnail) {
@@ -710,6 +1331,22 @@ HTML_PAGE = """<!DOCTYPE html>
         thumbImg.style.display = 'none';
       }
       nowPlaying.classList.add('show');
+    }
+
+    async function loadCapabilities() {
+      try {
+        const res = await fetch('/api/capabilities');
+        const caps = await res.json();
+        const items = [
+          ['yt-dlp', caps.yt_dlp],
+          ['Streamlink', caps.streamlink],
+          ['ffmpeg', caps.ffmpeg],
+          ['Playwright (optional)', caps.playwright],
+        ];
+        capBadges.innerHTML = items.map(([label, ok]) =>
+          `<span class="badge ${ok ? 'ok' : ''}">${label} ${ok ? '✓' : '—'}</span>`
+        ).join('');
+      } catch {}
     }
 
     async function scanRokus() {
@@ -748,18 +1385,12 @@ HTML_PAGE = """<!DOCTYPE html>
     async function runCast(doCast) {
       const url = videoUrlInput.value.trim();
       const rokuIp = rokuIpInput.value.trim();
-      if (!url) {
-        setStatus('Please paste a website or video URL first.', 'err');
-        return;
-      }
-      if (doCast && !rokuIp) {
-        setStatus('Please scan for a Roku or enter its IP address.', 'err');
-        return;
-      }
+      if (!url) return setStatus('Please paste a website or video URL first.', 'err');
+      if (doCast && !rokuIp) return setStatus('Please scan for a Roku or enter its IP address.', 'err');
 
       castBtn.disabled = true;
       extractBtn.disabled = true;
-      setStatus(doCast ? 'Extracting video stream with yt-dlp and casting to Roku...' : 'Extracting video stream with yt-dlp...', 'info');
+      setStatus(doCast ? 'Extracting stream and casting to Roku...' : 'Extracting stream...', 'info');
 
       try {
         const res = await fetch(doCast ? '/api/cast' : '/api/extract', {
@@ -768,8 +1399,10 @@ HTML_PAGE = """<!DOCTYPE html>
           body: JSON.stringify({
             url,
             roku_ip: rokuIp,
+            extractor_mode: extractorModeSelect.value,
             quality_mode: qualityModeSelect.value,
-            direct_mode: directModeCheckbox.checked,
+            native_app: nativeAppCheckbox.checked,
+            force_remux: forceRemuxCheckbox.checked,
             use_proxy: useProxyCheckbox.checked,
             referer: customRefererInput.value.trim(),
           }),
@@ -782,7 +1415,7 @@ HTML_PAGE = """<!DOCTYPE html>
           localStorage.setItem('roku_caster_ip', rokuIp);
           setStatus(`Casting "${data.title}" to Roku (${rokuIp})!`, 'ok');
         } else {
-          setStatus(`Extracted direct stream for "${data.title}".`, 'ok');
+          setStatus(`Extracted stream for "${data.title}".`, 'ok');
         }
       } catch (err) {
         setStatus(err.message, 'err');
@@ -792,21 +1425,178 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+    // Local Files
+    async function loadLocalDir(dirPath) {
+      localList.innerHTML = '<div class="list-item"><span class="list-item-sub">Loading...</span></div>';
+      try {
+        const qs = dirPath ? '?dir=' + encodeURIComponent(dirPath) : '';
+        const res = await fetch('/api/local/list' + qs);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not open folder');
+        localDirInput.value = data.dir;
+        localList.innerHTML = '';
+
+        if (data.parent) {
+          const row = document.createElement('div');
+          row.className = 'list-item';
+          row.innerHTML = `<div class="list-item-main"><div class="list-item-title">📁 .. (Parent folder)</div></div>`;
+          const btn = document.createElement('button');
+          btn.className = 'btn-secondary btn-sm';
+          btn.textContent = 'Up';
+          btn.onclick = () => loadLocalDir(data.parent);
+          row.appendChild(btn);
+          localList.appendChild(row);
+        }
+
+        for (const f of data.folders) {
+          const row = document.createElement('div');
+          row.className = 'list-item';
+          row.innerHTML = `<div class="list-item-main"><div class="list-item-title">📁 ${f.name}</div></div>`;
+          const btn = document.createElement('button');
+          btn.className = 'btn-secondary btn-sm';
+          btn.textContent = 'Open';
+          btn.onclick = () => loadLocalDir(f.path);
+          row.appendChild(btn);
+          localList.appendChild(row);
+        }
+
+        for (const v of data.files) {
+          const row = document.createElement('div');
+          row.className = 'list-item';
+          const badge = v.needs_remux ? ' • auto ffmpeg HLS' : ' • direct';
+          row.innerHTML = `<div class="list-item-main"><div class="list-item-title">🎬 ${v.name}</div><div class="list-item-sub">${v.size_mb} MB • ${v.ext.toUpperCase()}${badge}</div></div>`;
+          const btn = document.createElement('button');
+          btn.className = 'btn-primary btn-sm';
+          btn.textContent = 'Cast';
+          btn.onclick = () => castLocalFile(v.path, v.name);
+          row.appendChild(btn);
+          localList.appendChild(row);
+        }
+
+        if (!data.folders.length && !data.files.length) {
+          localList.innerHTML = '<div class="list-item"><span class="list-item-sub">No subfolders or video files in this directory.</span></div>';
+        }
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
+    async function castLocalFile(filePath, fileName) {
+      const rokuIp = rokuIpInput.value.trim();
+      if (!rokuIp) return setStatus('Please scan for a Roku or enter its IP address first.', 'err');
+      setStatus(`Preparing "${fileName}" for Roku...`, 'info');
+      try {
+        const res = await fetch('/api/local/cast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: filePath,
+            roku_ip: rokuIp,
+            force_remux: localForceRemux.checked,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to cast local file');
+        showMediaInfo(data);
+        setStatus(`Casting "${data.title}" to Roku (${rokuIp})!`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
+    // IPTV / M3U
+    function renderM3uChannels() {
+      const q = m3uFilter.value.trim().toLowerCase();
+      const filtered = q
+        ? m3uChannels.filter((c) => c.name.toLowerCase().includes(q) || c.group.toLowerCase().includes(q))
+        : m3uChannels;
+
+      m3uList.innerHTML = '';
+      if (!filtered.length) {
+        m3uList.innerHTML = '<div class="list-item"><span class="list-item-sub">No matching channels.</span></div>';
+        return;
+      }
+      for (const ch of filtered.slice(0, 200)) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const sub = ch.group ? `${ch.group} • ${ch.url}` : ch.url;
+        row.innerHTML = `<div class="list-item-main"><div class="list-item-title">${ch.name}</div><div class="list-item-sub">${sub}</div></div>`;
+        const btn = document.createElement('button');
+        btn.className = 'btn-primary btn-sm';
+        btn.textContent = 'Cast';
+        btn.onclick = () => castM3uChannel(ch);
+        row.appendChild(btn);
+        m3uList.appendChild(row);
+      }
+    }
+
+    async function loadM3u(payload) {
+      setStatus('Loading M3U playlist...', 'info');
+      try {
+        const res = await fetch('/api/m3u/parse', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to parse M3U');
+        m3uChannels = data.channels || [];
+        renderM3uChannels();
+        setStatus(`Loaded ${m3uChannels.length} channel(s).`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
+    async function castM3uChannel(ch) {
+      const rokuIp = rokuIpInput.value.trim();
+      if (!rokuIp) return setStatus('Please scan for a Roku or enter its IP address first.', 'err');
+      setStatus(`Casting "${ch.name}" to Roku...`, 'info');
+      try {
+        const res = await fetch('/api/cast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: ch.url,
+            title_override: ch.name,
+            roku_ip: rokuIp,
+            extractor_mode: 'direct',
+            native_app: false,
+            use_proxy: false,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Cast failed');
+        showMediaInfo(data);
+        setStatus(`Casting "${ch.name}" to Roku (${rokuIp})!`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
     scanBtn.addEventListener('click', scanRokus);
     castBtn.addEventListener('click', () => runCast(true));
     extractBtn.addEventListener('click', () => runCast(false));
-
-    videoUrlInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') runCast(true);
+    localLoadBtn.addEventListener('click', () => loadLocalDir(localDirInput.value));
+    m3uLoadBtn.addEventListener('click', () => {
+      const url = m3uUrlInput.value.trim();
+      if (!url) return setStatus('Enter an M3U playlist URL first.', 'err');
+      loadM3u({ url });
     });
+    m3uParseRawBtn.addEventListener('click', () => {
+      const content = m3uRawInput.value.trim();
+      if (!content) return setStatus('Paste M3U playlist text first.', 'err');
+      loadM3u({ content });
+    });
+    m3uFilter.addEventListener('input', renderM3uChannels);
+
+    videoUrlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runCast(true); });
+    localDirInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLocalDir(localDirInput.value); });
 
     document.querySelectorAll('[data-key]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const rokuIp = rokuIpInput.value.trim();
-        if (!rokuIp) {
-          setStatus('Enter or select a Roku IP first.', 'err');
-          return;
-        }
+        if (!rokuIp) return setStatus('Enter or select a Roku IP first.', 'err');
         try {
           const res = await fetch('/api/keypress', {
             method: 'POST',
@@ -821,7 +1611,7 @@ HTML_PAGE = """<!DOCTYPE html>
       });
     });
 
-    // Auto-scan once on load
+    loadCapabilities();
     scanRokus();
   </script>
 </body>
@@ -829,8 +1619,12 @@ HTML_PAGE = """<!DOCTYPE html>
 """
 
 
+# ---------------------------------------------------------------------------
+# HTTP Request Handler
+# ---------------------------------------------------------------------------
+
 class RokuCasterHandler(BaseHTTPRequestHandler):
-    server_version = "RokuCaster/1.0"
+    server_version = "RokuCaster/2.0"
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[{self.log_date_time_string()}] {self.address_string()} - {format % args}\n")
@@ -845,7 +1639,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0 or length > 1_048_576:
+        if length <= 0 or length > 5_242_880:
             return {}
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
@@ -862,15 +1656,38 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        if parsed.path == "/api/capabilities":
+            self._send_json(200, get_capabilities())
+            return
+
         if parsed.path == "/api/discover":
-            devices = discover_rokus()
-            self._send_json(200, {"devices": devices})
+            self._send_json(200, {"devices": discover_rokus()})
+            return
+
+        if parsed.path == "/api/local/list":
+            qs = urllib.parse.parse_qs(parsed.query)
+            dir_arg = (qs.get("dir") or [""])[0]
+            try:
+                self._send_json(200, list_local_directory(dir_arg))
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path.startswith("/proxy/"):
             stream_id = parsed.path[len("/proxy/") :].split("/")[0]
             self._handle_proxy(stream_id, head_only=False)
             return
+
+        if parsed.path.startswith("/local/"):
+            token = parsed.path[len("/local/") :].split("/")[0]
+            self._handle_local_stream(token, head_only=False)
+            return
+
+        if parsed.path.startswith("/hls/"):
+            parts = parsed.path[len("/hls/") :].split("/")
+            if len(parts) == 2:
+                self._handle_hls_file(parts[0], parts[1], head_only=False)
+                return
 
         self.send_error(404, "Not Found")
 
@@ -880,6 +1697,15 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             stream_id = parsed.path[len("/proxy/") :].split("/")[0]
             self._handle_proxy(stream_id, head_only=True)
             return
+        if parsed.path.startswith("/local/"):
+            token = parsed.path[len("/local/") :].split("/")[0]
+            self._handle_local_stream(token, head_only=True)
+            return
+        if parsed.path.startswith("/hls/"):
+            parts = parsed.path[len("/hls/") :].split("/")
+            if len(parts) == 2:
+                self._handle_hls_file(parts[0], parts[1], head_only=True)
+                return
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
@@ -898,6 +1724,14 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             self._handle_extract_or_cast(body, do_cast=True)
             return
 
+        if parsed.path == "/api/local/cast":
+            self._handle_local_cast(body)
+            return
+
+        if parsed.path == "/api/m3u/parse":
+            self._handle_m3u_parse(body)
+            return
+
         if parsed.path == "/api/keypress":
             roku_ip = str(body.get("roku_ip", "")).strip()
             key = str(body.get("key", "")).strip()
@@ -913,61 +1747,67 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
     def _handle_extract_or_cast(self, body: dict[str, Any], do_cast: bool) -> None:
         page_url = str(body.get("url", "")).strip()
         roku_ip = str(body.get("roku_ip", "")).strip()
+        extractor_mode = str(body.get("extractor_mode", "auto")).strip()
         quality_mode = str(body.get("quality_mode", "auto")).strip()
-        direct_mode = bool(body.get("direct_mode", False))
+        native_app = bool(body.get("native_app", True))
+        force_remux = bool(body.get("force_remux", False))
         use_proxy = bool(body.get("use_proxy", False))
         custom_referer = str(body.get("referer", "")).strip()
+        title_override = str(body.get("title_override", "")).strip()
 
         try:
-            # Fast-path YouTube links directly to Roku's native YouTube channel (full HD/4K + audio)
-            yt_id = None if direct_mode else extract_youtube_id(page_url)
-            if yt_id and do_cast:
-                cast_youtube_to_roku(roku_ip=roku_ip, video_id=yt_id)
-                self._send_json(
-                    200,
-                    {
-                        "title": f"YouTube Video ({yt_id})",
-                        "stream_url": page_url,
-                        "cast_url": f"roku://youtube/{yt_id}",
-                        "video_format": "youtube",
-                        "resolution": "Native YouTube App",
-                        "thumbnail": f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg",
-                        "proxied": False,
-                    },
-                )
-                return
+            # Native Roku app deep-link (YouTube, Vimeo, Tubi)
+            if native_app and extractor_mode != "direct" and do_cast:
+                native_info = detect_native_roku_app(page_url)
+                if native_info:
+                    launch_native_roku_app(roku_ip=roku_ip, app_info=native_info)
+                    self._send_json(
+                        200,
+                        {
+                            "title": native_info["title"],
+                            "stream_url": page_url,
+                            "cast_url": f"roku://launch/{native_info['app_id']}?contentId={native_info['content_id']}",
+                            "video_format": native_info["app_name"].lower(),
+                            "resolution": f"Native {native_info['app_name']} App",
+                            "thumbnail": native_info["thumbnail"],
+                            "source": f"Roku {native_info['app_name']}",
+                            "proxied": False,
+                            "remuxed": False,
+                        },
+                    )
+                    return
 
-            if direct_mode:
-                parsed = urllib.parse.urlparse(page_url)
-                if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                    raise ValueError("Please enter a valid http:// or https:// stream URL.")
-                headers: dict[str, str] = {}
-                if custom_referer:
-                    headers["Referer"] = custom_referer
-                info = {
-                    "title": parsed.path.rsplit("/", 1)[-1] or "Direct Stream",
-                    "stream_url": page_url,
-                    "video_format": detect_video_format(page_url),
-                    "ext": "",
-                    "protocol": "",
-                    "resolution": "Direct URL",
-                    "thumbnail": "",
-                    "http_headers": headers,
-                }
-            else:
-                info = extract_stream(page_url, quality_mode=quality_mode)
-                if custom_referer:
-                    info.setdefault("http_headers", {})["Referer"] = custom_referer
+            info = extract_stream(page_url, extractor_mode=extractor_mode, quality_mode=quality_mode)
+            if title_override:
+                info["title"] = title_override
+            if custom_referer:
+                info.setdefault("http_headers", {})["Referer"] = custom_referer
 
             cast_url = info["stream_url"]
+            video_format = info["video_format"]
             proxied = False
+            remuxed = False
 
-            if use_proxy and do_cast:
+            needs_split_remux = bool(info.get("audio_url"))
+            if do_cast and (force_remux or needs_split_remux):
+                roku_ip = validate_ip(roku_ip)
+                job_id = HLS_MANAGER.start_job(
+                    video_input=info["stream_url"],
+                    audio_input=info.get("audio_url"),
+                    headers=info.get("http_headers"),
+                    is_local=False,
+                )
+                local_ip = get_local_ip_for_target(roku_ip)
+                port = self.server.server_port  # type: ignore[attr-defined]
+                cast_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
+                video_format = "hls"
+                remuxed = True
+            elif do_cast and use_proxy:
                 roku_ip = validate_ip(roku_ip)
                 stream_id = register_proxy_stream(info)
                 local_ip = get_local_ip_for_target(roku_ip)
                 port = self.server.server_port  # type: ignore[attr-defined]
-                ext = "m3u8" if info["video_format"] == "hls" else (info["ext"] or "mp4")
+                ext = "m3u8" if video_format == "hls" else (info["ext"] or "mp4")
                 cast_url = f"http://{local_ip}:{port}/proxy/{stream_id}/stream.{ext}"
                 proxied = True
 
@@ -976,7 +1816,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     roku_ip=roku_ip,
                     stream_url=cast_url,
                     title=info["title"],
-                    video_format=info["video_format"],
+                    video_format=video_format,
                 )
 
             self._send_json(
@@ -985,17 +1825,159 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     "title": info["title"],
                     "stream_url": info["stream_url"],
                     "cast_url": cast_url,
-                    "video_format": info["video_format"],
+                    "video_format": video_format,
                     "resolution": info["resolution"],
                     "thumbnail": info["thumbnail"],
+                    "source": info.get("source", ""),
                     "proxied": proxied,
+                    "remuxed": remuxed,
                 },
             )
         except Exception as exc:
             self._send_json(400, {"error": str(exc)})
 
+    def _handle_local_cast(self, body: dict[str, Any]) -> None:
+        file_str = str(body.get("path", "")).strip()
+        roku_ip = str(body.get("roku_ip", "")).strip()
+        force_remux = bool(body.get("force_remux", False))
+
+        try:
+            roku_ip = validate_ip(roku_ip)
+            path = Path(file_str).expanduser().resolve()
+            if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
+                raise ValueError("Selected file is not a supported video file.")
+
+            local_ip = get_local_ip_for_target(roku_ip)
+            port = self.server.server_port  # type: ignore[attr-defined]
+            needs_remux = force_remux or (path.suffix.lower() not in DIRECT_ROKU_EXTENSIONS)
+
+            if needs_remux:
+                job_id = HLS_MANAGER.start_job(video_input=str(path), is_local=True)
+                cast_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
+                video_format = "hls"
+            else:
+                token = register_local_file(path)
+                safe_name = urllib.parse.quote(path.name)
+                cast_url = f"http://{local_ip}:{port}/local/{token}/{safe_name}"
+                video_format = "mp4"
+
+            cast_to_roku(
+                roku_ip=roku_ip,
+                stream_url=cast_url,
+                title=path.stem,
+                video_format=video_format,
+            )
+
+            self._send_json(
+                200,
+                {
+                    "title": path.name,
+                    "stream_url": str(path),
+                    "cast_url": cast_url,
+                    "video_format": video_format,
+                    "resolution": "Local File",
+                    "thumbnail": "",
+                    "source": "Local File",
+                    "proxied": False,
+                    "remuxed": needs_remux,
+                },
+            )
+        except Exception as exc:
+            self._send_json(400, {"error": str(exc)})
+
+    def _handle_m3u_parse(self, body: dict[str, Any]) -> None:
+        url = str(body.get("url", "")).strip()
+        content = str(body.get("content", ""))
+        try:
+            if url:
+                parsed = urllib.parse.urlparse(url)
+                if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                    raise ValueError("Please enter a valid http:// or https:// M3U playlist URL.")
+                req = urllib.request.Request(url, headers={"User-Agent": "RokuCaster/2.0"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    content = resp.read(10_485_760).decode("utf-8", errors="ignore")
+            if not content.strip():
+                raise ValueError("Playlist content is empty.")
+            channels = parse_m3u_playlist(content)
+            self._send_json(200, {"channels": channels})
+        except Exception as exc:
+            self._send_json(400, {"error": str(exc)})
+
+    def _handle_local_stream(self, token: str, head_only: bool = False) -> None:
+        with REGISTRY_LOCK:
+            path = LOCAL_FILES.get(token)
+        if not path or not path.is_file():
+            self.send_error(404, "Local file not found or expired")
+            return
+
+        file_size = path.stat().st_size
+        ctype = mimetypes.guess_type(str(path))[0] or "video/mp4"
+        range_hdr = self.headers.get("Range")
+
+        start = 0
+        end = file_size - 1
+        status = 200
+
+        if range_hdr and range_hdr.startswith("bytes="):
+            spec = range_hdr[len("bytes=") :].split(",")[0].strip()
+            parts = spec.split("-", 1)
+            try:
+                if parts[0]:
+                    start = int(parts[0])
+                if len(parts) > 1 and parts[1]:
+                    end = min(int(parts[1]), file_size - 1)
+                if start >= file_size or start > end:
+                    self.send_error(416, "Requested Range Not Satisfiable")
+                    return
+                status = 206
+            except ValueError:
+                pass
+
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+
+        if head_only:
+            return
+
+        with path.open("rb") as fh:
+            fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                remaining -= len(chunk)
+
+    def _handle_hls_file(self, job_id: str, filename: str, head_only: bool = False) -> None:
+        target = HLS_MANAGER.get_file(job_id, filename)
+        if not target:
+            self.send_error(404, "HLS segment or playlist not found")
+            return
+        data = target.read_bytes()
+        ctype = "application/vnd.apple.mpegurl" if filename.endswith(".m3u8") else "video/mp2t"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def _handle_proxy(self, stream_id: str, head_only: bool = False) -> None:
-        with PROXY_LOCK:
+        with REGISTRY_LOCK:
             entry = PROXY_STREAMS.get(stream_id)
         if not entry:
             self.send_error(404, "Proxied stream not found or expired")
@@ -1018,12 +2000,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         try:
             with urllib.request.urlopen(req, timeout=15) as upstream:
                 self.send_response(upstream.status)
-                for header_name in (
-                    "Content-Type",
-                    "Content-Length",
-                    "Content-Range",
-                    "Accept-Ranges",
-                ):
+                for header_name in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
                     val = upstream.headers.get(header_name)
                     if val:
                         self.send_header(header_name, val)
@@ -1048,12 +2025,12 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Local web UI to extract video streams with yt-dlp and cast them to Roku."
+        description="Local web UI to extract and cast video streams to Roku."
     )
     parser.add_argument(
         "--host",
         default="0.0.0.0",
-        help="Interface to bind to (default: 0.0.0.0 so Roku can reach the local proxy).",
+        help="Interface to bind to (default: 0.0.0.0 so Roku can reach local streams/proxy).",
     )
     parser.add_argument(
         "--port",
@@ -1071,6 +2048,7 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nShutting down...")
     finally:
+        HLS_MANAGER.stop_current()
         server.server_close()
 
 
