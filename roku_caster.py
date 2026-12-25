@@ -137,12 +137,44 @@ def get_capabilities() -> dict[str, bool]:
     }
 
 
+SAFE_MEDIA_HEADERS = {"referer", "origin", "user-agent", "accept", "accept-language"}
+HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+ALLOW_LAN_UI = False
+
+
+def sanitize_headers(headers: dict[str, Any] | None) -> dict[str, str]:
+    """Allowlist safe media headers and strip CR/LF to prevent header injection."""
+    clean: dict[str, str] = {}
+    if not isinstance(headers, dict):
+        return clean
+    for k, v in headers.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            continue
+        k_clean = k.strip()
+        if k_clean.lower() not in SAFE_MEDIA_HEADERS or not HEADER_NAME_RE.fullmatch(k_clean):
+            continue
+        v_clean = v.replace("\r", "").replace("\n", "").strip()
+        if v_clean:
+            clean[k_clean] = v_clean[:2048]
+    return clean
+
+
+def validate_http_url(url_str: str, label: str = "URL") -> str:
+    url_str = url_str.strip()
+    parsed = urllib.parse.urlparse(url_str)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"Please enter a valid http:// or https:// {label}.")
+    return url_str
+
+
 def validate_ip(ip_str: str) -> str:
     ip_str = ip_str.strip()
     try:
-        ipaddress.ip_address(ip_str)
+        addr = ipaddress.ip_address(ip_str)
     except ValueError as exc:
         raise ValueError(f"Invalid Roku IP address: {ip_str!r}") from exc
+    if not (addr.is_private or addr.is_loopback or addr.is_link_local):
+        raise ValueError(f"Roku IP must be a local/private network address, got: {ip_str!r}")
     return ip_str
 
 
@@ -393,6 +425,7 @@ class HlsRemuxManager:
         self._job_id: str | None = None
         self._proc: subprocess.Popen[bytes] | None = None
         self._dir: Path | None = None
+        self._log_fh: Any = None
 
     def stop_current(self) -> None:
         with self._lock:
@@ -414,13 +447,28 @@ class HlsRemuxManager:
                 except Exception:
                     pass
             self._proc = None
+        if self._log_fh is not None:
+            try:
+                self._log_fh.close()
+            except Exception:
+                pass
+            self._log_fh = None
         if self._dir is not None:
             shutil.rmtree(self._dir, ignore_errors=True)
             self._dir = None
         self._job_id = None
 
+    def _read_recent_log(self, out_dir: Path) -> str:
+        log_path = out_dir / "ffmpeg.log"
+        try:
+            return log_path.read_text(encoding="utf-8", errors="ignore")[-1000:].strip()
+        except OSError:
+            return ""
+
     def get_file(self, job_id: str, filename: str) -> Path | None:
         if "/" in filename or "\\" in filename or ".." in filename:
+            return None
+        if not (filename.endswith(".m3u8") or filename.endswith(".ts")):
             return None
         with self._lock:
             if job_id != self._job_id or self._dir is None:
@@ -441,6 +489,11 @@ class HlsRemuxManager:
         if not ffmpeg_bin:
             raise RuntimeError("ffmpeg is not installed on this machine, so remuxing is unavailable.")
 
+        if not is_local:
+            video_input = validate_http_url(video_input, "video stream URL")
+            if audio_input:
+                audio_input = validate_http_url(audio_input, "audio stream URL")
+
         vcodec, acodec = ("", "")
         if is_local:
             vcodec, acodec = probe_media_codecs(video_input)
@@ -456,13 +509,8 @@ class HlsRemuxManager:
         else:
             a_args = ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
 
-        header_lines = ""
-        if headers and not is_local:
-            header_lines = "".join(
-                f"{k}: {v}\r\n"
-                for k, v in headers.items()
-                if k.lower() not in {"host", "accept-encoding"}
-            )
+        clean_headers = sanitize_headers(headers) if not is_local else {}
+        header_lines = "".join(f"{k}: {v}\r\n" for k, v in clean_headers.items())
 
         with self._lock:
             self._stop_locked()
@@ -470,6 +518,7 @@ class HlsRemuxManager:
             out_dir = Path(tempfile.mkdtemp(prefix=f"roku_hls_{job_id}_"))
             playlist = out_dir / "index.m3u8"
             seg_pattern = str(out_dir / "seg_%05d.ts")
+            log_fh = (out_dir / "ffmpeg.log").open("wb")
 
             cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y"]
             if header_lines:
@@ -496,10 +545,11 @@ class HlsRemuxManager:
                 ]
             )
 
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log_fh)
             self._job_id = job_id
             self._proc = proc
             self._dir = out_dir
+            self._log_fh = log_fh
 
         # Wait until ffmpeg writes the playlist + first segment so Roku can start cleanly
         deadline = time.monotonic() + 14.0
@@ -507,7 +557,7 @@ class HlsRemuxManager:
             if playlist.is_file() and any(out_dir.glob("seg_*.ts")):
                 return job_id
             if proc.poll() is not None:
-                err = (proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else "").strip()
+                err = self._read_recent_log(out_dir)
                 self.stop_current()
                 raise RuntimeError(f"ffmpeg failed to remux stream: {err or 'unknown error'}")
             time.sleep(0.25)
@@ -530,6 +580,7 @@ class HlsRemuxManager:
             out_dir = Path(tempfile.mkdtemp(prefix=f"roku_live_{job_id}_"))
             playlist = out_dir / "index.m3u8"
             seg_pattern = str(out_dir / "seg_%05d.ts")
+            log_fh = (out_dir / "ffmpeg.log").open("wb")
 
             cmd = [
                 ffmpeg_bin,
@@ -559,11 +610,12 @@ class HlsRemuxManager:
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stderr=log_fh,
             )
             self._job_id = job_id
             self._proc = proc
             self._dir = out_dir
+            self._log_fh = log_fh
             return job_id
 
     def write_capture_chunk(self, job_id: str, chunk: bytes) -> bool:
@@ -572,7 +624,7 @@ class HlsRemuxManager:
             if job_id != self._job_id or self._proc is None or self._proc.stdin is None or self._dir is None:
                 raise RuntimeError("Live capture session is not active.")
             if self._proc.poll() is not None:
-                err = (self._proc.stderr.read().decode("utf-8", errors="ignore") if self._proc.stderr else "").strip()
+                err = self._read_recent_log(self._dir)
                 raise RuntimeError(f"ffmpeg live capture stopped: {err or 'process exited'}")
             try:
                 self._proc.stdin.write(chunk)
@@ -1428,7 +1480,7 @@ HTML_PAGE = """<!DOCTYPE html>
       if (data.proxied) parts.push('Proxied');
       metaSub.textContent = parts.join(' • ');
       streamUrlBox.textContent = data.cast_url || data.stream_url || '';
-      if (data.thumbnail) {
+      if (data.thumbnail && (data.thumbnail.startsWith('http://') || data.thumbnail.startsWith('https://'))) {
         thumbImg.src = data.thumbnail;
         thumbImg.style.display = 'block';
       } else {
@@ -1540,41 +1592,49 @@ HTML_PAGE = """<!DOCTYPE html>
         localDirInput.value = data.dir;
         localList.innerHTML = '';
 
-        if (data.parent) {
+        function makeListRow(titleText, subText, btnText, btnClass, onClick) {
           const row = document.createElement('div');
           row.className = 'list-item';
-          row.innerHTML = `<div class="list-item-main"><div class="list-item-title">📁 .. (Parent folder)</div></div>`;
+          const main = document.createElement('div');
+          main.className = 'list-item-main';
+          const titleEl = document.createElement('div');
+          titleEl.className = 'list-item-title';
+          titleEl.textContent = titleText;
+          main.appendChild(titleEl);
+          if (subText) {
+            const subEl = document.createElement('div');
+            subEl.className = 'list-item-sub';
+            subEl.textContent = subText;
+            main.appendChild(subEl);
+          }
           const btn = document.createElement('button');
-          btn.className = 'btn-secondary btn-sm';
-          btn.textContent = 'Up';
-          btn.onclick = () => loadLocalDir(data.parent);
+          btn.className = btnClass;
+          btn.type = 'button';
+          btn.textContent = btnText;
+          btn.onclick = onClick;
+          row.appendChild(main);
           row.appendChild(btn);
-          localList.appendChild(row);
+          return row;
+        }
+
+        if (data.parent) {
+          localList.appendChild(
+            makeListRow('📁 .. (Parent folder)', '', 'Up', 'btn-secondary btn-sm', () => loadLocalDir(data.parent))
+          );
         }
 
         for (const f of data.folders) {
-          const row = document.createElement('div');
-          row.className = 'list-item';
-          row.innerHTML = `<div class="list-item-main"><div class="list-item-title">📁 ${f.name}</div></div>`;
-          const btn = document.createElement('button');
-          btn.className = 'btn-secondary btn-sm';
-          btn.textContent = 'Open';
-          btn.onclick = () => loadLocalDir(f.path);
-          row.appendChild(btn);
-          localList.appendChild(row);
+          localList.appendChild(
+            makeListRow('📁 ' + f.name, '', 'Open', 'btn-secondary btn-sm', () => loadLocalDir(f.path))
+          );
         }
 
         for (const v of data.files) {
-          const row = document.createElement('div');
-          row.className = 'list-item';
           const badge = v.needs_remux ? ' • auto ffmpeg HLS' : ' • direct';
-          row.innerHTML = `<div class="list-item-main"><div class="list-item-title">🎬 ${v.name}</div><div class="list-item-sub">${v.size_mb} MB • ${v.ext.toUpperCase()}${badge}</div></div>`;
-          const btn = document.createElement('button');
-          btn.className = 'btn-primary btn-sm';
-          btn.textContent = 'Cast';
-          btn.onclick = () => castLocalFile(v.path, v.name);
-          row.appendChild(btn);
-          localList.appendChild(row);
+          const sub = `${v.size_mb} MB • ${v.ext.toUpperCase()}${badge}`;
+          localList.appendChild(
+            makeListRow('🎬 ' + v.name, sub, 'Cast', 'btn-primary btn-sm', () => castLocalFile(v.path, v.name))
+          );
         }
 
         if (!data.folders.length && !data.files.length) {
@@ -1623,12 +1683,22 @@ HTML_PAGE = """<!DOCTYPE html>
       for (const ch of filtered.slice(0, 200)) {
         const row = document.createElement('div');
         row.className = 'list-item';
-        const sub = ch.group ? `${ch.group} • ${ch.url}` : ch.url;
-        row.innerHTML = `<div class="list-item-main"><div class="list-item-title">${ch.name}</div><div class="list-item-sub">${sub}</div></div>`;
+        const main = document.createElement('div');
+        main.className = 'list-item-main';
+        const titleEl = document.createElement('div');
+        titleEl.className = 'list-item-title';
+        titleEl.textContent = ch.name;
+        const subEl = document.createElement('div');
+        subEl.className = 'list-item-sub';
+        subEl.textContent = ch.group ? `${ch.group} • ${ch.url}` : ch.url;
+        main.appendChild(titleEl);
+        main.appendChild(subEl);
         const btn = document.createElement('button');
         btn.className = 'btn-primary btn-sm';
+        btn.type = 'button';
         btn.textContent = 'Cast';
         btn.onclick = () => castM3uChannel(ch);
+        row.appendChild(main);
         row.appendChild(btn);
         m3uList.appendChild(row);
       }
@@ -1844,12 +1914,40 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[{self.log_date_time_string()}] {self.address_string()} - {format % args}\n")
 
+    def _is_control_client_allowed(self) -> bool:
+        if ALLOW_LAN_UI:
+            return True
+        client_ip = (self.client_address[0] or "").strip()
+        try:
+            return ipaddress.ip_address(client_ip).is_loopback
+        except ValueError:
+            return False
+
+    def _require_control_access(self) -> bool:
+        if self._is_control_client_allowed():
+            return True
+        self._send_json(
+            403,
+            {"error": "Control API is restricted to localhost. Start with --allow-lan-ui to allow LAN control."},
+        )
+        return False
+
     def _send_cors_headers(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        origin = (self.headers.get("Origin") or "").strip()
+        if (
+            origin.startswith("chrome-extension://")
+            or origin.startswith("moz-extension://")
+            or re.fullmatch(r"https?://(localhost|127\.0\.0\.1)(:\d+)?", origin)
+        ):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def do_OPTIONS(self) -> None:
+        if not self._is_control_client_allowed():
+            self.send_error(403, "Forbidden")
+            return
         self.send_response(204)
         self._send_cors_headers()
         self.end_headers()
@@ -1872,6 +1970,27 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+
+        # Media endpoints must be reachable by the Roku on the LAN
+        if parsed.path.startswith("/proxy/"):
+            stream_id = parsed.path[len("/proxy/") :].split("/")[0]
+            self._handle_proxy(stream_id, head_only=False)
+            return
+
+        if parsed.path.startswith("/local/"):
+            token = parsed.path[len("/local/") :].split("/")[0]
+            self._handle_local_stream(token, head_only=False)
+            return
+
+        if parsed.path.startswith("/hls/"):
+            parts = parsed.path[len("/hls/") :].split("/")
+            if len(parts) == 2:
+                self._handle_hls_file(parts[0], parts[1], head_only=False)
+                return
+
+        # Control UI and API endpoints are restricted to localhost by default
+        if not self._require_control_access():
+            return
 
         if parsed.path in {"/", "/index.html"}:
             body = HTML_PAGE.encode("utf-8")
@@ -1899,22 +2018,6 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
             return
 
-        if parsed.path.startswith("/proxy/"):
-            stream_id = parsed.path[len("/proxy/") :].split("/")[0]
-            self._handle_proxy(stream_id, head_only=False)
-            return
-
-        if parsed.path.startswith("/local/"):
-            token = parsed.path[len("/local/") :].split("/")[0]
-            self._handle_local_stream(token, head_only=False)
-            return
-
-        if parsed.path.startswith("/hls/"):
-            parts = parsed.path[len("/hls/") :].split("/")
-            if len(parts) == 2:
-                self._handle_hls_file(parts[0], parts[1], head_only=False)
-                return
-
         self.send_error(404, "Not Found")
 
     def do_HEAD(self) -> None:
@@ -1935,6 +2038,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
+        if not self._require_control_access():
+            return
         parsed = urllib.parse.urlparse(self.path)
 
         # Raw binary WebM chunks for live browser tab/screen capture
@@ -2066,12 +2171,9 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             if title_override:
                 info["title"] = title_override
             if extra_headers:
-                hdrs = info.setdefault("http_headers", {})
-                for k, v in extra_headers.items():
-                    if isinstance(k, str) and isinstance(v, str) and k.strip():
-                        hdrs[k.strip()] = v.strip()
+                info.setdefault("http_headers", {}).update(sanitize_headers(extra_headers))
             if custom_referer:
-                info.setdefault("http_headers", {})["Referer"] = custom_referer
+                info.setdefault("http_headers", {}).update(sanitize_headers({"Referer": custom_referer}))
 
             cast_url = info["stream_url"]
             video_format = info["video_format"]
@@ -2273,13 +2375,9 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Proxied stream not found or expired")
             return
 
-        upstream_headers = {
-            k: v
-            for k, v in (entry.get("headers") or {}).items()
-            if k.lower() not in {"host", "accept-encoding"}
-        }
+        upstream_headers = sanitize_headers(entry.get("headers"))
         range_header = self.headers.get("Range")
-        if range_header:
+        if range_header and "\r" not in range_header and "\n" not in range_header:
             upstream_headers["Range"] = range_header
 
         req = urllib.request.Request(
@@ -2328,7 +2426,15 @@ def main() -> None:
         default=8088,
         help="Port for the local web interface (default: 8088).",
     )
+    parser.add_argument(
+        "--allow-lan-ui",
+        action="store_true",
+        help="Allow other devices on your LAN to access the web UI and control API (default: localhost only).",
+    )
     args = parser.parse_args()
+
+    global ALLOW_LAN_UI
+    ALLOW_LAN_UI = bool(args.allow_lan_ui)
 
     server = ThreadingHTTPServer((args.host, args.port), RokuCasterHandler)
     print(f"Roku Stream Caster running at http://localhost:{args.port}")

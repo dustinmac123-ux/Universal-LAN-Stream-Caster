@@ -22,10 +22,14 @@ function classifyMedia(url, contentType = '') {
 function updateBadge(tabId) {
   const map = tabStreams.get(tabId);
   const count = map ? map.size : 0;
-  chrome.action.setBadgeText({ tabId, text: count > 0 ? String(count) : '' }).catch(() => {});
-  if (count > 0) {
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#7c4dff' }).catch(() => {});
-  }
+  try {
+    const p1 = chrome.action.setBadgeText({ tabId, text: count > 0 ? String(count) : '' });
+    if (p1 && typeof p1.catch === 'function') p1.catch(() => {});
+    if (count > 0) {
+      const p2 = chrome.action.setBadgeBackgroundColor({ tabId, color: '#7c4dff' });
+      if (p2 && typeof p2.catch === 'function') p2.catch(() => {});
+    }
+  } catch {}
 }
 
 function recordStream(tabId, url, format, headers) {
