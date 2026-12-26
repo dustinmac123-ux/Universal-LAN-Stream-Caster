@@ -129,7 +129,7 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 4. Make sure `caster.py` is running locally, play a video in any tab, click the extension toolbar icon (a badge displays how many streams were detected), pick your target device, and click **Cast**.
 
 #### Firefox
-- **Quick setup from the Web UI:** Click **+ Add Firefox Plugin** in the **Companion Plugins & Extensions** card at the bottom of the Universal LAN Stream Caster web UI (`http://localhost:8088`) to download the packaged `.xpi` add-on or copy `about:debugging#/runtime/this-firefox` and your local `extension-firefox/manifest.json` path.
+- **Quick setup from the Web UI:** Click **+ Add Firefox Plugin** in the **Companion Plugins, Extensions & Apps** card at the bottom of the Universal LAN Stream Caster web UI (`http://localhost:8088`) to download the packaged `.xpi` add-on or copy `about:debugging#/runtime/this-firefox` and your local `extension-firefox/manifest.json` path.
 - **Manual steps:**
   1. Open `about:debugging#/runtime/this-firefox` in Firefox.
   2. Click **Load Temporary Add-on…** and select `extension-firefox/manifest.json` (or the downloaded `.xpi`).
@@ -140,7 +140,7 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 ### Optional: Install the VLC Media Player Extension
 Cast the currently playing local video or network stream directly from VLC:
 
-- **One-click in the Web UI (Recommended):** Click **+ Add VLC Plugin** in the **Companion Plugins & Extensions** card at the bottom of the Universal LAN Stream Caster web UI (`http://localhost:8088`) — it automatically installs `universal_lan_caster.lua` into your OS's VLC extensions directory (Linux, Steam Deck Flatpak VLC, macOS, or Windows).
+- **One-click in the Web UI (Recommended):** Click **+ Add VLC Plugin** in the **Companion Plugins, Extensions & Apps** card at the bottom of the Universal LAN Stream Caster web UI (`http://localhost:8088`) — it automatically installs `universal_lan_caster.lua` into your OS's VLC extensions directory (Linux, Steam Deck Flatpak VLC, macOS, or Windows).
 - **CLI installer (Linux / Steam Deck / macOS):**
   ```bash
   ./vlc-extension/install-vlc-extension.sh
