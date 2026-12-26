@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/actions/workflows/ci.yml/badge.svg)](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/actions/workflows/ci.yml)
 
-**Version:** `2.5.0` | **Build:** `2026.12.25.9` | **License:** MIT
+**Release:** `Public Beta` | **Version:** `2.5.0-beta.1` | **Build:** `2026.12.25.10` | **License:** MIT
+
+> **Public Beta Notice:** Welcome to the first public beta of Universal LAN Stream Caster! Core casting, all four physical device remotes, browser/VLC extensions, and API security hardening are feature-complete and verified by 45 automated tests. Please open an issue on GitHub for bug reports or device quirks (and report any security issues privately).
 
 A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
@@ -63,7 +65,7 @@ Universal-LAN-Stream-Caster/
 ├── device_backends.py    # Multi-device discovery, casting, and remote control backends
 ├── state_store.py        # Persistent JSON store for Queue, Favorites, History & Media Library
 ├── roku_caster.py        # Backwards-compatible CLI/module shim for caster.py
-├── static/               # Web UI frontend (index.html, style.css, app.js)
+├── static/               # Web UI frontend (index.html, style.css, app.js, icon.svg)
 ├── start.sh / start.bat  # One-click launchers for Linux/macOS and Windows
 ├── install-desktop.sh    # Linux / Steam Deck desktop shortcut & systemd --user auto-start installer
 ├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv, segno)
@@ -98,9 +100,10 @@ cd Universal-LAN-Stream-Caster
 ```
 `start.sh` / `start.bat` automatically creates `.venv`, installs dependencies, starts the server, and opens **http://localhost:8088** in your browser.
 
-To also enable **Phone Remote (QR code + PIN)** on your home Wi-Fi:
+To also enable **Phone Remote (QR code + PIN)** on your home Wi-Fi (add `--https` for encrypted TLS 1.2+ on shared Wi-Fi):
 ```bash
 ./start.sh --allow-lan-ui
+./start.sh --allow-lan-ui --https
 ```
 
 To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in the background on login):
@@ -156,7 +159,7 @@ playwright install chromium
    - **IPTV / M3U:** Load an `.m3u` URL or paste M3U text, search channels, and click **Cast**.
    - **Queue / History:** Manage your persistent **Up Next Queue** (**Play Next**, remove, clear), **Favorites**, and **Recent History**.
    - **Phone Remote:** View the LAN URL, 4-digit PIN, and scannable **QR code** to control casting from your phone on the same Wi-Fi (when started with `--allow-lan-ui`).
-4. **Control Playback & Monitor Encoding:** Use the playback buttons at the bottom of the page (Play/Pause, Rewind, Forward, Back, Home, Volume, Mute). Whenever `ffmpeg` is actively remuxing or live-capturing, a live status bar displays the mode, encoder, elapsed time, and a **Stop Stream** button.
+4. **Control Playback with Device Remotes & Monitor Encoding:** Use the dedicated physical-style remote below the source card (automatically matching **Roku**, **Chromecast**, **Apple TV**, or **Fire TV Stick**, with Roku text typing, channel shortcuts, and optional PC keyboard navigation). Whenever `ffmpeg` is actively remuxing or live-capturing, a live status bar displays the mode, encoder, elapsed time, and a **Stop Stream** button, and a floating toast shows instant status feedback.
 
 ### CLI Options
 ```bash
