@@ -1,6 +1,6 @@
 # Universal LAN Stream Caster
 
-**Version:** `2.1.0` | **Build:** `2026.12.25.2` | **License:** MIT
+**Version:** `2.1.0` | **Build:** `2026.12.25.3` | **License:** MIT
 
 A lightweight, self-hosted Python web application and companion Chrome/Chromium & Firefox browser extension for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
