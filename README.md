@@ -1,43 +1,65 @@
-# Universal LAN Stream Caster (Roku, Chromecast, Apple TV & Fire TV)
+# Universal LAN Stream Caster
 
-A lightweight, self-hosted Python web application and companion Chrome/Chromium extension for casting web videos, live streams, browser tabs, local media files, and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
+A lightweight, self-hosted Python web application and companion Chrome/Chromium browser extension for casting web videos, live streams, browser tabs, local media files, and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
-## Overview
+---
 
-The web UI separates target devices into four tabs (**Roku**, **Chromecast**, **Apple TV**, **Fire TV Stick**), each with its own network scanner, saved IP, and remote playback controls, while sharing all media sources:
+## General Info
 
-- **Roku**: SSDP discovery (`roku:ecp`), Play On Roku (`15985`), and native channel deep-linking (YouTube `837`, Vimeo `13842`, Tubi `41468`).
-- **Chromecast / Google TV**: mDNS discovery + Default Media Receiver via `pychromecast`.
-- **Apple TV (AirPlay)**: mDNS discovery + AirPlay URL streaming via `pyatv`.
-- **Fire TV Stick**: Supports both **ADB over Wi-Fi** (launches streams in VLC/Kodi) and **UPnP/DLNA MediaRenderer** (Kodi, AirScreen, Smart TVs).
+Universal LAN Stream Caster runs locally on your computer (Linux, Steam Deck, macOS, or Windows) using Python's built-in standard-library HTTP server — **no web framework required**.
 
-### Features
-- **Web URL & Live Stream Extraction**
-  - **`yt-dlp`**: Supports 1,000+ websites (Internet Archive, Vimeo, Reddit, Twitch VODs, etc.).
-  - **`streamlink`**: Purpose-built for live broadcasts (Twitch, Kick, YouTube Live, public TV/news streams).
-  - **Native Roku App Deep-Linking**: Automatically launches YouTube, Vimeo, and Tubi URLs in their official Roku channels for full HD/4K playback with audio.
-  - **Direct Stream URLs**: Cast raw `.mp4` or `.m3u8` URLs directly, with optional `Referer` forwarding and a local HTTP proxy.
-  - **Optional Playwright Browser Sniffer**: Detects `.m3u8`/`.mp4` streams on JS-rendered HTML5 players when Playwright is installed.
-- **Companion Chrome / Chromium Extension (`extension/`)**
-  - Detects `.m3u8` and `.mp4` streams playing in your active browser tab (along with `Referer` / `User-Agent` headers) and casts them to your Roku in one click.
-- **Live Browser Tab / Screen Casting**
-  - Cast *any* non-DRM browser tab or screen (video + audio) directly from the web UI using live `ffmpeg` HLS encoding.
-- **Local Video Files**
+Because smart TVs and streaming sticks communicate over local-network discovery protocols (SSDP, mDNS/Zeroconf, ECP, AirPlay, ADB, and UPnP/DLNA), the server runs on your own Wi-Fi/LAN and serves extracted, proxied, or live-remuxed streams directly to your TV.
+
+### Supported Target Devices (Separated by Tabs in the UI)
+
+| Device Tab | Discovery | Casting Method | Playback Controls |
+| :--- | :--- | :--- | :--- |
+| **Roku** | SSDP (`roku:ecp`) | Play On Roku (`15985`) + native deep-links for YouTube (`837`), Vimeo (`13842`), and Tubi (`41468`) | Play/Pause, Rewind, Forward, Back, Home, Volume, Mute |
+| **Chromecast / Google TV** | mDNS (`pychromecast`) | Google Default Media Receiver (port `8009`) | Play/Pause, Seek ±15s, Stop/Quit, Volume, Mute |
+| **Apple TV** | mDNS (`pyatv`) | AirPlay URL streaming | Play/Pause, Skip Back/Forward, Menu, Home, Volume |
+| **Fire TV Stick** | ADB Wi-Fi + SSDP DLNA | **ADB mode** (opens streams in VLC/Kodi) or **DLNA mode** (Kodi, AirScreen, UPnP TVs) | Play/Pause, Rewind, Forward, Back, Home, Volume, Mute (ADB); Pause/Stop (DLNA) |
+
+### Supported Video Sources
+- **Web URL / Live (`yt-dlp` & `streamlink`):**
+  - **`yt-dlp`** extracts streams from 1,000+ VOD websites (Internet Archive, Vimeo, Reddit, Twitch VODs, etc.).
+  - **`streamlink`** handles live broadcasts (Twitch, Kick, YouTube Live, public TV/news streams) and acts as an automatic fallback in **Auto** mode.
+  - **Direct Stream URLs:** Cast raw `.mp4` or `.m3u8` URLs directly with optional `Referer` forwarding and a local HTTP proxy.
+  - **Optional Playwright Browser Sniffer:** Detects `.m3u8` / `.mp4` streams on JS-rendered HTML5 players when Playwright is installed.
+- **Cast Tab / Screen (Live Browser Capture):**
+  - Captures *any* non-DRM browser tab or screen (video + audio) directly from the web UI and encodes it on the fly via `ffmpeg` into a live HLS feed for your TV.
+- **Local Files:**
   - Browse folders on your computer and cast `.mp4`, `.m4v`, and `.mov` files directly with HTTP `Range` seeking, or automatically remux `.mkv`, `.webm`, `.avi`, `.flv`, and `.wmv` via `ffmpeg` to live HLS.
-- **IPTV / `.m3u` Playlist Browser**
-  - Load an `.m3u`/`.m3u8` playlist URL or paste M3U text, search by channel name or group, and cast in one click.
-- **Built-in Remote Controls**
-  - Play/Pause, Rewind, Fast Forward, Back, Home, and Volume controls via Roku ECP.
+- **IPTV / `.m3u` Playlists:**
+  - Load an `.m3u` / `.m3u8` playlist URL or paste raw M3U text, search by channel name or group, and cast in one click.
+- **Companion Chrome / Chromium Extension (`extension/`):**
+  - Detects `.m3u8` and `.mp4` streams playing in your active browser tab (along with `Referer` / `Origin` / `User-Agent` headers) and casts them to your chosen device (Roku, Chromecast, Apple TV, or Fire TV) in one click.
+
+---
+
+## Project Structure
+
+```text
+roku-caster/
+├── roku_caster.py        # Main local web server, UI, extractors, proxy, and ffmpeg HLS manager
+├── device_backends.py    # Multi-device discovery, casting, and remote control backends
+├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv)
+├── extension/            # Companion Chrome / Chromium Manifest V3 extension
+│   ├── manifest.json
+│   ├── background.js
+│   ├── popup.html
+│   └── popup.js
+└── README.md
+```
 
 ---
 
 ## Requirements
 
 - **Python 3.10+**
-- **`yt-dlp`**, **`streamlink`**, **`pychromecast`**, and **`pyatv`** (installed via `requirements.txt`)
-- **`ffmpeg`** (recommended — required for live tab/screen casting, automatic MKV/WebM/AVI remuxing, and merging split video+audio streams)
-- **`adb`** (optional — for Fire TV Stick ADB mode; DLNA mode works without `adb`)
-- A **Roku, Chromecast, Apple TV, or Fire TV Stick** on the same local network
+- **Python packages** (`requirements.txt`): `yt-dlp`, `streamlink`, `pychromecast`, `pyatv`
+- **`ffmpeg`** (recommended — required for live browser tab/screen casting, automatic MKV/WebM/AVI remuxing, and merging split video+audio streams)
+- **`adb`** (optional — for Fire TV Stick ADB over Wi-Fi mode; DLNA mode works without `adb`)
+- A **Roku, Chromecast / Google TV, Apple TV, or Fire TV Stick** on the same local Wi-Fi/LAN
 
 ---
 
@@ -54,34 +76,36 @@ python3 roku_caster.py
 
 Open **http://localhost:8088** in your browser.
 
+### Optional: Install the Companion Chrome / Chromium Extension
+1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and select the `extension/` folder inside this repository.
+4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the extension toolbar icon (a badge displays how many streams were detected), pick your target device, and click **Cast**.
+
 ### Optional: Enable Playwright Browser Sniffer
 ```bash
 pip install playwright
 playwright install chromium
 ```
 
-### Optional: Install the Companion Chrome / Chromium Extension
-1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
-2. Enable **Developer mode** (top right).
-3. Click **Load unpacked** and select the `extension/` folder inside this repository.
-4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the **Roku Stream Caster** toolbar icon (a badge shows how many streams were detected), and click **Cast**.
-
 ---
 
 ## Usage Instructions
 
-1. **Select Your Roku:** Click **Scan Network** (or enter your Roku's local IP address manually — found on your Roku under *Settings → Network → About*).
-2. **Choose a Source Tab:**
-   - **Web URL / Live:** Paste a webpage, live stream, or direct `.mp4`/`.m3u8` URL and click **Extract & Cast to Roku**.
-   - **Cast Tab / Screen:** Click **Start Casting Tab / Screen**, pick a browser tab or screen, check **"Also share tab audio"**, and wait ~5–8 seconds for live HLS buffering.
-   - **Local Files:** Navigate to any folder containing video files and click **Cast**.
-   - **IPTV / M3U:** Load an `.m3u` URL or paste M3U text, filter channels, and click **Cast**.
+1. **Pick a Device Tab:** Choose **Roku**, **Chromecast**, **Apple TV**, or **Fire TV Stick** at the top of the page.
+2. **Select Your Device:** Click **Scan Network** to auto-discover devices on your LAN, or enter the device's local IP address manually (saved per device tab).
+3. **Choose a Source Tab:**
+   - **Web URL / Live:** Paste a webpage, live stream, or direct `.mp4`/`.m3u8` URL and click **Extract & Cast**.
+   - **Cast Tab / Screen:** Click **Start Casting Tab / Screen**, select a browser tab or screen, check **"Also share tab audio"**, and wait ~5–8 seconds for live HLS buffering.
+   - **Local Files:** Open any folder containing video files and click **Cast**.
+   - **IPTV / M3U:** Load an `.m3u` URL or paste M3U text, search channels, and click **Cast**.
+4. **Control Playback:** Use the playback buttons at the bottom of the page (Play/Pause, Rewind, Forward, Back, Home, Volume, Mute).
 
 ### CLI Options
 ```bash
 python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui]
 ```
-- `--host`: Interface to bind to (default `0.0.0.0` so your Roku can fetch local media/HLS/proxy streams).
+- `--host`: Interface to bind to (default `0.0.0.0` so your TV/streaming device can fetch local media, HLS, and proxy streams).
 - `--port`: Port for the local server (default `8088`).
 - `--allow-lan-ui`: Optional flag to allow other devices on your LAN to open the web UI and control API (disabled by default for security).
 
@@ -94,8 +118,8 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui]
 - **Apple TV (AirPlay):** Go to **Settings → AirPlay and HomeKit → Allow Access** and set it to **Anyone on the Same Network** for passwordless AirPlay casting.
 - **Fire TV Stick:**
   - *ADB mode:* Enable **Settings → My Fire TV → Developer Options → ADB Debugging**, accept the authorization prompt on your TV, and install **VLC** or **Kodi**.
-  - *DLNA mode:* Open a DLNA receiver app (like **Kodi** with UPnP enabled or **AirScreen**) on your Fire TV Stick, then click **Scan Network**.
-- **Device not found during Scan Network:** Ensure both devices are on the same Wi-Fi/subnet (not a guest network with client isolation), or enter the device IP manually.
+  - *DLNA mode:* Open a DLNA receiver app (such as **Kodi** with UPnP enabled or **AirScreen**) on your Fire TV Stick, then click **Scan Network**.
+- **Device not found during Scan Network:** Ensure both devices are on the same Wi-Fi/subnet (not a guest network with client isolation), or enter the IP manually.
 - **Stream extracts fine but won't play:** Try enabling **Proxy stream through this computer** or **Remux through ffmpeg to local HLS**.
 - **DRM-protected services** (Netflix, Disney+, Hulu, Prime Video, etc.) are not supported by `yt-dlp` or screen capture and should be played using their official TV apps.
 
@@ -103,9 +127,9 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui]
 
 ## Security Notes
 
-- **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media endpoints (`/hls/*`, `/local/*`, `/proxy/*`) are served to the LAN so your Roku can fetch streams.
+- **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media endpoints (`/hls/*`, `/local/*`, `/proxy/*`) are served to the LAN so your casting device can fetch streams.
 - **Restricted CORS:** Cross-origin requests are only permitted from browser extension origins (`chrome-extension://`, `moz-extension://`) and `localhost`.
-- **Private LAN Roku targets only:** ECP casting requests only allow private/local IP addresses.
+- **Private LAN targets only:** Casting and remote control requests only allow private/local IP addresses.
 - **Header sanitization & safe rendering:** Forwarded HTTP headers are allowlisted and sanitized against CRLF injection, and dynamic UI lists render via `textContent` to prevent XSS.
 - **Do not expose this server to the public internet.** It is designed strictly for trusted home/local networks.
 
