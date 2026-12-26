@@ -65,7 +65,9 @@ Universal-LAN-Stream-Caster/
 ├── device_backends.py    # Multi-device discovery, casting, and remote control backends
 ├── state_store.py        # Persistent JSON store for Queue, Favorites, History & Media Library
 ├── roku_caster.py        # Backwards-compatible CLI/module shim for caster.py
-├── static/               # Web UI frontend (index.html, style.css, app.js, icon.svg)
+├── static/               # Web UI frontend & PWA (index.html, style.css, app.js, icon.svg, manifest.json)
+├── android-app/          # Native Kotlin + Jetpack Compose Android companion app
+├── ios-app/              # Native Swift + SwiftUI iPhone/iOS companion app
 ├── start.sh / start.bat  # One-click launchers for Linux/macOS and Windows
 ├── install-desktop.sh    # Linux / Steam Deck desktop shortcut & systemd --user auto-start installer
 ├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv, segno)
@@ -73,7 +75,7 @@ Universal-LAN-Stream-Caster/
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
 ├── .github/workflows/    # GitHub Actions CI (Python 3.11 & 3.12 + Lua + OpenSSL tests)
-├── tests/                # Automated security, core module, HTTPS & extension unit tests (45 tests)
+├── tests/                # Automated security, core module, HTTPS & extension unit tests (46 tests)
 ├── LICENSE               # MIT License
 └── README.md
 ```
@@ -111,6 +113,13 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 ./install-desktop.sh            # App menu shortcut only
 ./install-desktop.sh --service  # App menu shortcut + systemd --user background service
 ```
+
+### Mobile Apps (Android & iPhone)
+- **Instant Install (PWA — No App Store or Build Needed):** Start the server with `./start.sh --allow-lan-ui` (or `--allow-lan-ui --https`), open the Phone Remote URL on your phone, and tap:
+  - **iPhone (Safari):** **Share → Add to Home Screen**
+  - **Android (Chrome):** **Menu (⋮) → Add to Home screen / Install app**
+- **Native Android App (`android-app/`):** Full Kotlin + Jetpack Compose Android Studio project (`android-app/README.md`) with PIN auth, LAN TLS support, device discovery, Quick Cast, and native remote controls.
+- **Native iPhone / iOS App (`ios-app/`):** Full Swift + SwiftUI Xcode / SwiftPM project (`ios-app/README.md`) with `NSAllowsLocalNetworking`, PIN auth, LAN TLS support, device discovery, Quick Cast, and native remote controls.
 
 ### Optional: Install the Companion Browser Extension
 

@@ -202,6 +202,26 @@ class StaticAssetServingTests(unittest.TestCase):
         self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
         self.assertIn(b"loadCapabilities", body)
 
+        status, hdrs, body = self._get("/static/manifest.json")
+        self.assertEqual(status, 200)
+        self.assertIn("application/manifest+json", hdrs.get("Content-Type", ""))
+        import json
+        manifest = json.loads(body.decode("utf-8"))
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["start_url"], "/")
+
+    def test_mobile_app_projects_present_and_valid_xml(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        android_manifest = ROOT_DIR / "android-app" / "app" / "src" / "main" / "AndroidManifest.xml"
+        ios_plist = ROOT_DIR / "ios-app" / "UniversalLANCaster" / "Info.plist"
+        self.assertTrue(android_manifest.is_file())
+        self.assertTrue(ios_plist.is_file())
+        ET.parse(android_manifest)
+        ET.parse(ios_plist)
+        self.assertTrue((ROOT_DIR / "android-app" / "app" / "src" / "main" / "java" / "com" / "universallancaster" / "app" / "MainActivity.kt").is_file())
+        self.assertTrue((ROOT_DIR / "ios-app" / "UniversalLANCaster" / "ContentView.swift").is_file())
+
     def test_static_path_traversal_and_bad_host_blocked(self) -> None:
         status, _, _ = self._get("/static/../caster.py")
         self.assertEqual(status, 404)
