@@ -8,6 +8,12 @@
 
 **Universal LAN Stream Caster** is a self-hosted, zero-framework Python web application that turns your computer (Linux, Steam Deck, macOS, or Windows) into a unified casting hub and TV remote for your home Wi-Fi. Instead of juggling separate apps for each streaming box, you can cast web videos, live streams, browser tabs, local media libraries (with subtitles), and IPTV playlists directly to **Roku**, **Chromecast**, **Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick** devices — complete with authentic physical-style on-screen remotes, Chrome/Firefox/VLC companion extensions, a PIN-protected Phone Remote (with QR code & optional HTTPS), and native Android, iOS, and PWA mobile apps.
 
+### Launch Trailer
+
+[![Watch the Universal LAN Stream Caster Launch Trailer](assets/trailer-poster.jpg)](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/releases/download/v2.5.0/Universal-LAN-Stream-Caster-Trailer.mp4)
+
+> **[▶ Watch / Download Launch Trailer (1080p MP4, 41s)](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/releases/download/v2.5.0/Universal-LAN-Stream-Caster-Trailer.mp4)** — hosted on the [v2.5.0 Release page](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/releases/tag/v2.5.0).
+
 ---
 
 ## Key Features & General Info
@@ -66,6 +72,7 @@ Universal-LAN-Stream-Caster/
 ├── state_store.py        # Persistent JSON store for Queue, Favorites, History & Media Library
 ├── roku_caster.py        # Backwards-compatible CLI/module shim for caster.py
 ├── static/               # Web UI frontend & PWA (index.html, style.css, app.js, icon.svg, manifest.json)
+├── assets/               # Launch trailer poster image (1080p MP4 hosted on GitHub Releases)
 ├── android-app/          # Native Kotlin + Jetpack Compose Android companion app
 ├── ios-app/              # Native Swift + SwiftUI iPhone/iOS companion app
 ├── start.sh / start.bat  # One-click launchers for Linux/macOS and Windows
