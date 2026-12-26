@@ -47,6 +47,8 @@ from state_store import StateStore
 
 STATE_STORE = StateStore()
 
+APP_VERSION = "2.1.0"
+BUILD_NUMBER = "2026.12.25.2"
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
 
@@ -67,8 +69,13 @@ SUBTITLE_FILES: dict[str, bytes] = {}
 REGISTRY_LOCK = threading.Lock()
 MAX_REGISTRY_ITEMS = 30
 AUTH_TOKENS: set[str] = set()
+MAX_AUTH_TOKENS = 50
+PIN_FAILURES: dict[str, tuple[int, float]] = {}  # client_ip -> (fail_count, locked_until)
+PIN_MAX_ATTEMPTS = 5
+PIN_LOCKOUT_SECONDS = 60.0
 LAN_PIN: str | None = None
 HW_ENCODER_CACHE: str | None = None
+FORMAT_ID_RE = re.compile(r"^[A-Za-z0-9._+-]{1,40}$")
 
 # yt-dlp format selector favoring single-file H.264/AAC MP4 or HLS streams that Roku supports natively.
 FORMAT_SELECTORS = {
@@ -171,6 +178,8 @@ def get_capabilities() -> dict[str, Any]:
         pass
 
     caps: dict[str, Any] = {
+        "version": APP_VERSION,
+        "build": BUILD_NUMBER,
         "yt_dlp": has_ytdlp,
         "streamlink": has_streamlink,
         "ffmpeg": bool(shutil.which("ffmpeg")),
@@ -646,10 +655,6 @@ class HlsRemuxManager:
             v_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
             used_encoder = "libx264"
 
-        if burn_subtitle_path and burn_subtitle_path.is_file():
-            # Copy subtitle into temp dir with simple filename to avoid ffmpeg filter escaping issues
-            pass
-
         if acodec == "aac":
             a_args = ["-c:a", "copy"]
         else:
@@ -872,6 +877,8 @@ def extract_with_ytdlp(
     format_id: str = "",
 ) -> dict[str, Any]:
     if format_id:
+        if not FORMAT_ID_RE.fullmatch(format_id):
+            raise ValueError(f"Invalid format_id: {format_id!r}")
         format_selector = f"{format_id}+bestaudio/{format_id}"
     else:
         format_selector = FORMAT_SELECTORS.get(quality_mode, FORMAT_SELECTORS["auto"])
@@ -1253,7 +1260,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Roku Stream Caster</title>
+  <title>Universal LAN Stream Caster</title>
   <style>
     :root {
       --bg: #0f1117;
@@ -1710,6 +1717,7 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn-secondary" type="button" data-key="VolumeUp">Vol +</button>
       </div>
     </div>
+    <div class="hint" id="versionFooter" style="text-align:center;opacity:0.75">Universal LAN Stream Caster</div>
   </div>
 
   <script>
@@ -1915,6 +1923,10 @@ HTML_PAGE = """<!DOCTYPE html>
           return;
         }
         const caps = await res.json();
+        const vf = document.getElementById('versionFooter');
+        if (vf && caps.version) {
+          vf.textContent = `Universal LAN Stream Caster v${caps.version} (Build ${caps.build || ''})`;
+        }
         if (caps.hw_encoder && caps.hw_encoder !== 'libx264') {
           hwEncodeLabel.textContent = `Use GPU hardware encoding (${caps.hw_encoder} detected — auto-fallback to CPU)`;
         }
@@ -2518,6 +2530,7 @@ HTML_PAGE = """<!DOCTYPE html>
       } catch {}
     }
 
+    pinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') pinSubmitBtn.click(); });
     pinSubmitBtn.addEventListener('click', async () => {
       pinErr.textContent = '';
       const res = await fetch('/api/auth/pin', {
@@ -2580,7 +2593,7 @@ HTML_PAGE = """<!DOCTYPE html>
 # ---------------------------------------------------------------------------
 
 class RokuCasterHandler(BaseHTTPRequestHandler):
-    server_version = "RokuCaster/2.0"
+    server_version = f"UniversalLANCaster/{APP_VERSION}"
 
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[{self.log_date_time_string()}] {self.address_string()} - {format % args}\n")
@@ -2766,10 +2779,17 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
 
-        # PIN authentication endpoint (allowed for LAN clients before cookie is set)
+        # PIN authentication endpoint with per-IP brute-force lockout
         if parsed.path == "/api/auth/pin":
             if not self._is_control_client_allowed():
                 self._send_json(403, {"error": "LAN UI is disabled."})
+                return
+            client_ip = (self.client_address[0] or "unknown").strip()
+            now = time.monotonic()
+            fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
+            if locked_until > now:
+                wait_s = int(locked_until - now) + 1
+                self._send_json(429, {"error": f"Too many failed PIN attempts. Try again in {wait_s}s."})
                 return
             try:
                 body = self._read_json_body()
@@ -2778,8 +2798,17 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 return
             entered = str(body.get("pin", "")).strip()
             if LAN_PIN and not secrets.compare_digest(entered, LAN_PIN):
-                self._send_json(401, {"error": "Incorrect PIN."})
+                fails += 1
+                if fails >= PIN_MAX_ATTEMPTS:
+                    PIN_FAILURES[client_ip] = (0, now + PIN_LOCKOUT_SECONDS)
+                    self._send_json(429, {"error": f"Too many failed attempts. Locked for {int(PIN_LOCKOUT_SECONDS)}s."})
+                else:
+                    PIN_FAILURES[client_ip] = (fails, 0.0)
+                    self._send_json(401, {"error": "Incorrect PIN."})
                 return
+            PIN_FAILURES.pop(client_ip, None)
+            if len(AUTH_TOKENS) >= MAX_AUTH_TOKENS:
+                AUTH_TOKENS.clear()
             token = secrets.token_urlsafe(24)
             AUTH_TOKENS.add(token)
             payload = json.dumps({"ok": True}).encode("utf-8")
@@ -2837,6 +2866,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             firetv_mode = str(body.get("firetv_mode", "adb")).strip().lower()
             hls_url = str(body.get("hls_url", "")).strip()
             try:
+                hls_url = validate_http_url(hls_url, "HLS URL")
                 backends.cast_media(
                     device_type=device_type,
                     target_ip=target_ip,
@@ -2880,11 +2910,18 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             title = str(body.get("title", "")).strip()
             url = str(body.get("url", "")).strip()
             kind = str(body.get("kind", "web")).strip()
-            if not url:
-                self._send_json(400, {"error": "URL or path is required."})
-                return
-            STATE_STORE.add_favorite(title=title or url, url=url, kind=kind)
-            self._send_json(200, STATE_STORE.snapshot())
+            try:
+                if kind == "local":
+                    p = Path(url).expanduser().resolve()
+                    if not p.is_file() or p.suffix.lower() not in VIDEO_EXTENSIONS:
+                        raise ValueError("Invalid local video file path.")
+                    url = str(p)
+                else:
+                    url = validate_http_url(url)
+                STATE_STORE.add_favorite(title=title or url, url=url, kind=kind)
+                self._send_json(200, STATE_STORE.snapshot())
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path == "/api/favorites/remove":
@@ -2896,11 +2933,18 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             title = str(body.get("title", "")).strip()
             url = str(body.get("url", "")).strip()
             kind = str(body.get("kind", "web")).strip()
-            if not url:
-                self._send_json(400, {"error": "URL or path is required."})
-                return
-            STATE_STORE.add_queue(title=title or url, url=url, kind=kind)
-            self._send_json(200, STATE_STORE.snapshot())
+            try:
+                if kind == "local":
+                    p = Path(url).expanduser().resolve()
+                    if not p.is_file() or p.suffix.lower() not in VIDEO_EXTENSIONS:
+                        raise ValueError("Invalid local video file path.")
+                    url = str(p)
+                else:
+                    url = validate_http_url(url)
+                STATE_STORE.add_queue(title=title or url, url=url, kind=kind)
+                self._send_json(200, STATE_STORE.snapshot())
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path == "/api/queue/remove":
@@ -3357,7 +3401,7 @@ def main() -> None:
         LAN_PIN = f"{secrets.randbelow(10000):04d}"
 
     server = ThreadingHTTPServer((args.host, args.port), RokuCasterHandler)
-    print(f"Universal LAN Stream Caster running at http://localhost:{args.port}")
+    print(f"Universal LAN Stream Caster v{APP_VERSION} (Build {BUILD_NUMBER}) running at http://localhost:{args.port}")
     if ALLOW_LAN_UI:
         lan_ip = get_primary_lan_ip()
         print(f"Phone Remote enabled at http://{lan_ip}:{args.port} (PIN: {LAN_PIN})")

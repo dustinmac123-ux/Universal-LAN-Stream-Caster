@@ -1,6 +1,8 @@
 # Universal LAN Stream Caster
 
-A lightweight, self-hosted Python web application and companion Chrome/Chromium browser extension for casting web videos, live streams, browser tabs, local media files, and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
+**Version:** `2.1.0` | **Build:** `2026.12.25.2` | **License:** MIT
+
+A lightweight, self-hosted Python web application and companion Chrome/Chromium & Firefox browser extension for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
 ---
 
@@ -118,11 +120,13 @@ playwright install chromium
 1. **Pick a Device Tab:** Choose **Roku**, **Chromecast**, **Apple TV**, or **Fire TV Stick** at the top of the page.
 2. **Select Your Device:** Click **Scan Network** to auto-discover devices on your LAN, or enter the device's local IP address manually (saved per device tab).
 3. **Choose a Source Tab:**
-   - **Web URL / Live:** Paste a webpage, live stream, or direct `.mp4`/`.m3u8` URL and click **Extract & Cast**.
-   - **Cast Tab / Screen:** Click **Start Casting Tab / Screen**, select a browser tab or screen, check **"Also share tab audio"**, and wait ~5–8 seconds for live HLS buffering.
-   - **Local Files:** Open any folder containing video files and click **Cast**.
+   - **Web URL / Live:** Paste a webpage, live stream, or direct `.mp4`/`.m3u8` URL. Optionally click **Load Qualities** to choose a specific resolution, **+ Queue** to queue it for later, or **★ Favorite** to bookmark it, then click **Extract & Cast**.
+   - **Cast Tab / Screen:** Click **Start Casting Tab / Screen**, select a browser tab or screen, check **"Also share tab audio"**, and wait ~5–8 seconds for live HLS buffering. (Enable **GPU hardware encoding** if supported on your system for lower CPU usage.)
+   - **Local Files:** Open any folder containing video files and click **Cast** (or **+ Queue**). Matching `.srt`/`.vtt` subtitle files are detected automatically (`CC` badge).
    - **IPTV / M3U:** Load an `.m3u` URL or paste M3U text, search channels, and click **Cast**.
-4. **Control Playback:** Use the playback buttons at the bottom of the page (Play/Pause, Rewind, Forward, Back, Home, Volume, Mute).
+   - **Queue / History:** Manage your persistent **Up Next Queue** (**Play Next**, remove, clear), **Favorites**, and **Recent History**.
+   - **Phone Remote:** View the LAN URL, 4-digit PIN, and scannable **QR code** to control casting from your phone on the same Wi-Fi (when started with `--allow-lan-ui`).
+4. **Control Playback & Monitor Encoding:** Use the playback buttons at the bottom of the page (Play/Pause, Rewind, Forward, Back, Home, Volume, Mute). Whenever `ffmpeg` is actively remuxing or live-capturing, a live status bar displays the mode, encoder, elapsed time, and a **Stop Stream** button.
 
 ### CLI Options
 ```bash
@@ -151,10 +155,10 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 12
 
 ## Security Notes
 
-- **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media endpoints (`/hls/*`, `/local/*`, `/proxy/*`) are served to the LAN so your casting device can fetch streams.
+- **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media endpoints (`/hls/*`, `/local/*`, `/sub/*`, `/proxy/*`) are served to the LAN so your casting device can fetch streams.
+- **Phone Remote PIN & brute-force protection:** When `--allow-lan-ui` is enabled, LAN clients authenticate with a 4-digit PIN (auto-generated unless `--pin` is set) using an `HttpOnly; SameSite=Lax` cookie, protected by per-IP rate limiting (5 failed attempts triggers a 60-second lockout).
 - **Restricted CORS:** Cross-origin requests are only permitted from browser extension origins (`chrome-extension://`, `moz-extension://`) and `localhost`.
-- **Private LAN targets only:** Casting and remote control requests only allow private/local IP addresses.
-- **Header sanitization & safe rendering:** Forwarded HTTP headers are allowlisted and sanitized against CRLF injection, and dynamic UI lists render via `textContent` to prevent XSS.
+- **Input & target validation:** Casting and remote control targets are restricted to private/local IP addresses; `format_id`, URLs, local paths, and forwarded HTTP headers are strictly validated and sanitized against CRLF/protocol injection; dynamic UI lists render via `textContent` to prevent XSS.
 - **Do not expose this server to the public internet.** It is designed strictly for trusted home/local networks.
 
 ---
