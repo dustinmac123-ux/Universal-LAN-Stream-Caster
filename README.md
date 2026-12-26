@@ -6,7 +6,7 @@
 
 ## Synopsis
 
-**Universal LAN Stream Caster** is a self-hosted, zero-framework Python web application that turns your computer (Linux, Steam Deck, macOS, or Windows) into a unified casting hub and TV remote for your home Wi-Fi. Instead of juggling separate apps for each streaming box, you can cast web videos, live streams, browser tabs, local media libraries (with subtitles), and IPTV playlists directly to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick** devices — complete with authentic physical-style on-screen remotes, Chrome/Firefox/VLC companion extensions, a PIN-protected Phone Remote (with QR code & optional HTTPS), and native Android, iOS, and PWA mobile apps.
+**Universal LAN Stream Caster** is a self-hosted, zero-framework Python web application that turns your computer (Linux, Steam Deck, macOS, or Windows) into a unified casting hub and TV remote for your home Wi-Fi. Instead of juggling separate apps for each streaming box, you can cast web videos, live streams, browser tabs, local media libraries (with subtitles), and IPTV playlists directly to **Roku**, **Chromecast**, **Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick** devices — complete with authentic physical-style on-screen remotes, Chrome/Firefox/VLC companion extensions, a PIN-protected Phone Remote (with QR code & optional HTTPS), and native Android, iOS, and PWA mobile apps.
 
 ---
 
@@ -89,7 +89,7 @@ Universal-LAN-Stream-Caster/
 - **Python packages** (`requirements.txt`): `yt-dlp`, `streamlink`, `pychromecast`, `pyatv`, `segno`
 - **`ffmpeg`** (recommended — required for live browser tab/screen casting, automatic MKV/WebM/AVI remuxing, and merging split video+audio streams)
 - **`adb`** (optional — for Fire TV Stick ADB over Wi-Fi mode; DLNA mode works without `adb`)
-- A **Roku, Chromecast / Google TV, Apple TV, or Fire TV Stick** on the same local Wi-Fi/LAN
+- A **Roku, Chromecast, Google TV, Apple TV, or Fire TV Stick** on the same local Wi-Fi/LAN
 
 ---
 
