@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Unit tests for core modules: StateStore, HlsRemuxManager, M3U parser, device_backends, and static serving."""
+
+from __future__ import annotations
+
+import http.client
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+import caster
+import device_backends as backends
+import roku_caster
+from hls_manager import HlsRemuxManager, sanitize_headers, validate_http_url
+from state_store import StateStore
+
+
+class BackwardsCompatibilityTests(unittest.TestCase):
+    def test_roku_caster_shim_is_caster_module(self) -> None:
+        self.assertIs(roku_caster, caster)
+
+
+class StateStoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.state_path = Path(self._tmpdir.name) / "state.json"
+        self.store = StateStore(self.state_path)
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def test_favorites_add_dedup_remove_and_persistence(self) -> None:
+        self.store.add_favorite("Video A", "https://example.com/a.mp4", "web")
+        self.store.add_favorite("Video B", "https://example.com/b.mp4", "web")
+        # Adding same URL again moves it to front without duplicating
+        self.store.add_favorite("Video A Updated", "https://example.com/a.mp4", "web")
+
+        snap = self.store.snapshot()
+        self.assertEqual(len(snap["favorites"]), 2)
+        self.assertEqual(snap["favorites"][0]["title"], "Video A Updated")
+
+        # Reload from disk
+        reloaded = StateStore(self.state_path)
+        self.assertEqual(len(reloaded.snapshot()["favorites"]), 2)
+
+        fav_id = snap["favorites"][0]["id"]
+        self.store.remove_favorite(fav_id)
+        self.assertEqual(len(self.store.snapshot()["favorites"]), 1)
+
+    def test_queue_fifo_pop_and_clear(self) -> None:
+        self.store.add_queue("First", "https://example.com/1.mp4", "web")
+        self.store.add_queue("Second", "https://example.com/2.mp4", "web")
+
+        nxt = self.store.pop_queue()
+        self.assertIsNotNone(nxt)
+        self.assertEqual(nxt["title"], "First")
+        self.assertEqual(len(self.store.snapshot()["queue"]), 1)
+
+        self.store.clear_queue()
+        self.assertIsNone(self.store.pop_queue())
+
+    def test_history_and_media_folders(self) -> None:
+        self.store.add_history("Clip", "https://example.com/clip.mp4", "web", "roku", "yt-dlp")
+        self.assertEqual(len(self.store.snapshot()["history"]), 1)
+        self.store.clear_history()
+        self.assertEqual(self.store.snapshot()["history"], [])
+
+        folders = self.store.add_media_folder(self._tmpdir.name, "Temp Media")
+        self.assertEqual(len(folders), 1)
+        self.assertEqual(folders[0]["label"], "Temp Media")
+        folders = self.store.remove_media_folder(self._tmpdir.name)
+        self.assertEqual(folders, [])
+
+
+class M3uParserTests(unittest.TestCase):
+    def test_parse_m3u_playlist_extracts_metadata_and_skips_unsafe_urls(self) -> None:
+        sample = """#EXTM3U
+#EXTINF:-1 tvg-logo="https://img.example/1.png" group-title="News",World News HD
+https://stream.example/news.m3u8
+#EXTINF:-1 group-title="Sports",Local File Attempt
+file:///etc/passwd
+#EXTINF:-1,Plain Channel
+http://stream.example/plain.mp4
+"""
+        channels = caster.parse_m3u_playlist(sample)
+        self.assertEqual(len(channels), 2)
+        self.assertEqual(channels[0]["name"], "World News HD")
+        self.assertEqual(channels[0]["group"], "News")
+        self.assertEqual(channels[0]["logo"], "https://img.example/1.png")
+        self.assertEqual(channels[0]["url"], "https://stream.example/news.m3u8")
+        self.assertEqual(channels[1]["name"], "Plain Channel")
+        self.assertEqual(channels[1]["url"], "http://stream.example/plain.mp4")
+
+
+class HlsManagerAndSanitizerTests(unittest.TestCase):
+    def test_sanitize_headers_strips_crlf_and_blocks_disallowed(self) -> None:
+        clean = sanitize_headers(
+            {
+                "Referer": "https://example.com/watch\r\nX-Injected: evil",
+                "User-Agent": "TestAgent/1.0",
+                "Authorization": "Bearer secret",
+                "Cookie": "session=123",
+            }
+        )
+        self.assertEqual(clean["Referer"], "https://example.com/watchX-Injected: evil")
+        self.assertEqual(clean["User-Agent"], "TestAgent/1.0")
+        self.assertNotIn("Authorization", clean)
+        self.assertNotIn("Cookie", clean)
+
+    def test_validate_http_url_rejects_non_http_schemes(self) -> None:
+        self.assertEqual(validate_http_url("https://example.com/a.m3u8"), "https://example.com/a.m3u8")
+        for bad in ("file:///etc/passwd", "javascript:alert(1)", "ftp://example.com/a.mp4", "not-a-url"):
+            with self.assertRaises(ValueError):
+                validate_http_url(bad)
+
+    def test_hls_manager_idle_and_path_traversal_guards(self) -> None:
+        mgr = HlsRemuxManager()
+        st = mgr.status()
+        self.assertFalse(st["active"])
+        self.assertIsNone(st["job_id"])
+
+        for bad_name in ("../secret.txt", "sub/index.m3u8", "index.txt", "..\\index.m3u8"):
+            self.assertIsNone(mgr.get_file("anyjob", bad_name))
+
+        with self.assertRaises(RuntimeError):
+            mgr.write_capture_chunk("missing", b"data")
+
+
+class DeviceBackendsTests(unittest.TestCase):
+    def test_validate_lan_ip(self) -> None:
+        self.assertEqual(backends.validate_lan_ip("192.168.1.42"), "192.168.1.42")
+        self.assertEqual(backends.validate_lan_ip("10.0.0.5"), "10.0.0.5")
+        self.assertEqual(backends.validate_lan_ip("127.0.0.1"), "127.0.0.1")
+        for bad in ("8.8.8.8", "1.1.1.1", "evil.example", "192.168.1.1; rm -rf /", ""):
+            with self.assertRaises(ValueError):
+                backends.validate_lan_ip(bad)
+
+    def test_detect_native_roku_app(self) -> None:
+        yt = backends.detect_native_roku_app("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        self.assertIsNotNone(yt)
+        self.assertEqual(yt["app_id"], "837")
+        self.assertEqual(yt["content_id"], "dQw4w9WgXcQ")
+
+        yt_short = backends.detect_native_roku_app("https://youtu.be/dQw4w9WgXcQ")
+        self.assertIsNotNone(yt_short)
+        self.assertEqual(yt_short["content_id"], "dQw4w9WgXcQ")
+
+        vimeo = backends.detect_native_roku_app("https://vimeo.com/123456789")
+        self.assertIsNotNone(vimeo)
+        self.assertEqual(vimeo["app_id"], "13842")
+
+        self.assertIsNone(backends.detect_native_roku_app("https://example.com/video.mp4"))
+
+    def test_mime_for_format(self) -> None:
+        self.assertEqual(backends._mime_for_format("hls"), "application/x-mpegurl")
+        self.assertEqual(backends._mime_for_format("mp4"), "video/mp4")
+
+
+class StaticAssetServingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), caster.RokuCasterHandler)
+        cls.port = cls.server.server_port
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+
+    def _get(self, path: str, headers: dict[str, str] | None = None) -> tuple[int, http.client.HTTPMessage, bytes]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            req_headers = {"Host": f"localhost:{self.port}"}
+            if headers:
+                req_headers.update(headers)
+            conn.request("GET", path, headers=req_headers)
+            resp = conn.getresponse()
+            return resp.status, resp.headers, resp.read()
+        finally:
+            conn.close()
+
+    def test_static_css_and_js_served_with_security_headers(self) -> None:
+        status, hdrs, body = self._get("/static/style.css")
+        self.assertEqual(status, 200)
+        self.assertIn("text/css", hdrs.get("Content-Type", ""))
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn(b"--accent", body)
+
+        status, hdrs, body = self._get("/static/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn("application/javascript", hdrs.get("Content-Type", ""))
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn(b"loadCapabilities", body)
+
+    def test_static_path_traversal_and_bad_host_blocked(self) -> None:
+        status, _, _ = self._get("/static/../caster.py")
+        self.assertEqual(status, 404)
+
+        status, _, _ = self._get("/static/app.js", headers={"Host": f"evil.example:{self.port}"})
+        self.assertEqual(status, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

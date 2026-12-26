@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Universal LAN Stream Caster</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="pinOverlay" class="pin-overlay">
+    <div class="pin-box">
+      <h2 style="margin:0;font-size:1.1rem">Enter Phone Remote PIN</h2>
+      <div class="hint">Enter the 4-digit PIN shown on the host computer to unlock remote control.</div>
+      <input id="pinInput" type="password" inputmode="numeric" maxlength="12" placeholder="4-digit PIN" />
+      <button id="pinSubmitBtn" class="btn-primary" type="button">Unlock</button>
+      <div id="pinErr" class="hint" style="color:#ff9aa5"></div>
+    </div>
+  </div>
+  <div id="firefoxModal" class="pin-overlay">
+    <div class="pin-box" style="max-width:460px">
+      <h2 style="margin:0;font-size:1.1rem">Add Firefox Plugin</h2>
+      <div class="hint">Install the companion Firefox extension to detect &amp; cast .m3u8 / .mp4 streams from any browser tab.</div>
+      <div class="btn-row">
+        <a id="downloadFirefoxXpiBtn" class="btn-primary" href="/api/firefox-plugin/download" download="universal-lan-stream-caster-firefox.xpi" style="text-decoration:none;text-align:center">Download .xpi Package</a>
+        <button id="copyFirefoxDebugBtn" class="btn-secondary" type="button">Copy about:debugging URL</button>
+      </div>
+      <div class="hint" style="line-height:1.45">
+        <strong>Standard Firefox:</strong> Open <code>about:debugging#/runtime/this-firefox</code>, click <strong>Load Temporary Add-on…</strong>, and select either the downloaded <code>.xpi</code> or:
+      </div>
+      <div class="row" style="gap:6px">
+        <input id="firefoxManifestPathInput" type="text" readonly class="grow" style="font-family:monospace;font-size:0.78rem" />
+        <button id="copyFirefoxPathBtn" class="btn-secondary" type="button">Copy Path</button>
+      </div>
+      <div class="hint"><strong>Firefox Developer Edition / Nightly / LibreWolf:</strong> With <code>xpinstall.signatures.required</code> set to <code>false</code>, clicking <strong>Download .xpi Package</strong> installs it permanently.</div>
+      <div class="btn-row" style="justify-content:flex-end">
+        <button id="closeFirefoxModalBtn" class="btn-secondary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+  <div class="container">
+    <div>
+      <h1>Universal LAN Stream Caster</h1>
+      <p class="subtitle">Cast web videos, live streams, browser tabs, local files, and IPTV playlists to Roku, Chromecast, Apple TV, or Fire TV Stick.</p>
+      <div id="capBadges" class="badges"></div>
+    </div>
+
+    <div class="card">
+      <div class="tabs" id="deviceTabs">
+        <button class="tab-btn active" type="button" data-device="roku">Roku</button>
+        <button class="tab-btn" type="button" data-device="chromecast">Chromecast</button>
+        <button class="tab-btn" type="button" data-device="appletv">Apple TV</button>
+        <button class="tab-btn" type="button" data-device="firetv">Fire TV Stick</button>
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <label id="deviceSelectLabel" for="rokuSelect">Discovered Roku Devices</label>
+          <select id="rokuSelect">
+            <option value="">Click "Scan Network" or enter IP manually</option>
+          </select>
+        </div>
+        <button id="scanBtn" class="btn-secondary" type="button">Scan Network</button>
+      </div>
+
+      <div class="row">
+        <div class="grow">
+          <label id="deviceIpLabel" for="rokuIp">Roku IP Address</label>
+          <input id="rokuIp" type="text" placeholder="e.g. 192.168.1.42" autocomplete="off" />
+        </div>
+        <div id="firetvModeWrap" class="grow" style="display:none">
+          <label for="firetvMode">Fire TV Connection Mode</label>
+          <select id="firetvMode">
+            <option value="adb">ADB over Wi-Fi (opens in VLC / Kodi)</option>
+            <option value="dlna">DLNA / UPnP Receiver (Kodi / AirScreen)</option>
+          </select>
+        </div>
+      </div>
+      <div id="deviceHint" class="hint"></div>
+    </div>
+
+    <div class="card">
+      <div class="tabs">
+        <button class="tab-btn active" type="button" data-tab="web">Web URL / Live</button>
+        <button class="tab-btn" type="button" data-tab="capture">Cast Tab / Screen</button>
+        <button class="tab-btn" type="button" data-tab="local">Local Files</button>
+        <button class="tab-btn" type="button" data-tab="iptv">IPTV / M3U</button>
+        <button class="tab-btn" type="button" data-tab="queue">Queue / History</button>
+        <button class="tab-btn" type="button" data-tab="phone">Phone Remote</button>
+      </div>
+
+      <!-- TAB 1: WEB URL -->
+      <div id="tab-web" class="tab-panel active">
+        <div>
+          <label for="videoUrl">Website, Live Stream, or Direct Media URL</label>
+          <input id="videoUrl" type="url" placeholder="https://..." autocomplete="off" />
+        </div>
+
+        <div class="row">
+          <div class="grow">
+            <label for="extractorMode">Source Extractor</label>
+            <select id="extractorMode">
+              <option value="auto">Auto (yt-dlp &rarr; Streamlink fallback)</option>
+              <option value="ytdlp">yt-dlp (YouTube, Vimeo, Archive.org, 1000+ sites)</option>
+              <option value="streamlink">Streamlink (Live streams: Twitch, Kick, public TV)</option>
+              <option value="playwright">Browser Sniffer (Playwright — optional)</option>
+              <option value="direct">Direct Stream URL (skip extractor: .mp4 / .m3u8)</option>
+            </select>
+          </div>
+          <div class="grow">
+            <label for="qualityMode">Format Preference</label>
+            <select id="qualityMode">
+              <option value="auto">Auto (Best MP4 or HLS)</option>
+              <option value="mp4">Prefer Direct MP4</option>
+              <option value="hls">Prefer HLS (.m3u8)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="formatPickerWrap" style="display:none">
+          <label for="formatIdSelect">Specific Video Quality / Resolution</label>
+          <select id="formatIdSelect">
+            <option value="">Auto (Best Compatible)</option>
+          </select>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="nativeApp" type="checkbox" checked />
+          <span>Launch native Roku app when available (YouTube, Vimeo, Tubi)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="forceRemux" type="checkbox" />
+          <span>Remux through ffmpeg to local HLS (fixes split audio/video or unsupported containers)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="useHwEncode" type="checkbox" />
+          <span id="hwEncodeLabel">Use GPU hardware encoding when transcoding (auto-fallback to CPU)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="useProxy" type="checkbox" />
+          <span>Proxy stream through this computer (forwards Referer / User-Agent headers)</span>
+        </label>
+
+        <div id="refererWrap" style="display:none">
+          <label for="customReferer">Optional Referer Header</label>
+          <input id="customReferer" type="url" placeholder="https://example.com/" autocomplete="off" />
+        </div>
+
+        <div class="row">
+          <button id="castBtn" class="btn-primary" type="button">Extract &amp; Cast to Roku</button>
+          <button id="extractBtn" class="btn-secondary" type="button">Extract Only</button>
+          <button id="formatsBtn" class="btn-secondary" type="button">Load Qualities</button>
+          <button id="webQueueBtn" class="btn-secondary" type="button">+ Queue</button>
+          <button id="webFavBtn" class="btn-secondary" type="button">&#9733; Favorite</button>
+        </div>
+      </div>
+
+      <!-- TAB 2: LIVE BROWSER TAB / SCREEN CAPTURE -->
+      <div id="tab-capture" class="tab-panel">
+        <div class="hint">
+          Cast <strong>any browser tab or screen</strong> directly to your Roku (works on any non-DRM web video player).
+          When prompted by your browser, pick the tab you want to cast and make sure <strong>"Also share tab audio"</strong> is checked.
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label for="captureQuality">Capture Resolution</label>
+            <select id="captureQuality">
+              <option value="720">720p @ 30fps (Recommended — smooth &amp; low CPU)</option>
+              <option value="1080">1080p @ 30fps (Higher CPU usage)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <button id="captureStartBtn" class="btn-primary" type="button">Start Casting Tab / Screen</button>
+          <button id="captureStopBtn" class="btn-secondary" type="button" disabled>Stop Casting</button>
+        </div>
+        <div class="hint">
+          Note: Expect ~5–8 seconds of HLS buffer delay on the Roku. For native 1080p/4K quality with zero re-encoding, install the companion Chrome/Chromium extension from the <code>extension/</code> folder.
+        </div>
+      </div>
+
+      <!-- TAB 3: LOCAL MEDIA LIBRARY, SCANNER & BROWSER -->
+      <div id="tab-local" class="tab-panel">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div class="pill-row" id="localSubTabs">
+            <button class="pill-btn active" type="button" data-localview="library">Media Library (<span id="libCount">0</span>)</button>
+            <button class="pill-btn" type="button" data-localview="folders">Scan Folders</button>
+            <button class="pill-btn" type="button" data-localview="browse">Folder Browser</button>
+          </div>
+          <button id="scanLibraryBtn" class="btn-primary btn-sm" type="button">Scan Media</button>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="localForceRemux" type="checkbox" />
+          <span>Force ffmpeg HLS remux (MKV/WebM/AVI are remuxed automatically)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="localSubtitles" type="checkbox" checked />
+          <span>Auto-load matching .srt / .vtt subtitles (native on Chromecast, burned-in on Roku/Apple TV/Fire TV)</span>
+        </label>
+
+        <!-- SUBVIEW A: MEDIA LIBRARY MENU -->
+        <div id="localview-library" class="subpanel active">
+          <div class="pill-row" id="libCategoryPills">
+            <button class="pill-btn active" type="button" data-cat="all">All</button>
+            <button class="pill-btn" type="button" data-cat="movie">Movies</button>
+            <button class="pill-btn" type="button" data-cat="tv">TV Shows</button>
+            <button class="pill-btn" type="button" data-cat="recent">Recent</button>
+            <button class="pill-btn" type="button" data-cat="subtitles">With Subtitles</button>
+          </div>
+          <div class="row">
+            <div class="grow">
+              <input id="libSearchInput" type="text" placeholder="Search your local media library..." />
+            </div>
+            <select id="libFolderFilter" style="width:150px">
+              <option value="">All Folders</option>
+            </select>
+            <select id="libSortSelect" style="width:135px">
+              <option value="title">Name A–Z</option>
+              <option value="newest">Newest First</option>
+              <option value="largest">Largest First</option>
+            </select>
+          </div>
+          <div id="libraryList" class="list-box">
+            <div class="list-item"><span class="list-item-sub">Click "Scan Media" or add folders in "Scan Folders" to build your library.</span></div>
+          </div>
+        </div>
+
+        <!-- SUBVIEW B: MANAGE SCAN FOLDERS -->
+        <div id="localview-folders" class="subpanel">
+          <div>
+            <label>Quick-Add Common Folders &amp; External Drives / SD Cards</label>
+            <div id="suggestedFoldersRow" class="pill-row"></div>
+          </div>
+          <div class="row">
+            <div class="grow">
+              <label for="addMediaFolderInput">Add Custom Media Folder Path</label>
+              <input id="addMediaFolderInput" type="text" placeholder="/home/deck/Videos or /run/media/..." />
+            </div>
+            <button id="addMediaFolderBtn" class="btn-secondary" type="button">Add Folder</button>
+          </div>
+          <label style="margin:2px 0 0">Saved Scan Folders</label>
+          <div id="savedFoldersList" class="list-box">
+            <div class="list-item"><span class="list-item-sub">No folders added yet. Click a quick-add folder above or enter a path.</span></div>
+          </div>
+        </div>
+
+        <!-- SUBVIEW C: FOLDER BROWSER -->
+        <div id="localview-browse" class="subpanel">
+          <div class="row">
+            <div class="grow">
+              <label for="localDirInput">Folder on This Computer</label>
+              <input id="localDirInput" type="text" placeholder="/home/deck/Videos" />
+            </div>
+            <button id="localLoadBtn" class="btn-secondary" type="button">Open</button>
+            <button id="addCurrentDirBtn" class="btn-primary" type="button">+ Add to Library</button>
+          </div>
+          <div id="localList" class="list-box">
+            <div class="list-item"><span class="list-item-sub">Loading folder...</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: IPTV / M3U -->
+      <div id="tab-iptv" class="tab-panel">
+        <div class="row">
+          <div class="grow">
+            <label for="m3uUrlInput">M3U / M3U8 Playlist URL</label>
+            <input id="m3uUrlInput" type="url" placeholder="https://iptv-org.github.io/iptv/index.m3u" />
+          </div>
+          <button id="m3uLoadBtn" class="btn-primary" type="button">Load Playlist</button>
+        </div>
+        <div>
+          <label for="m3uRawInput">Or Paste Raw M3U Content</label>
+          <textarea id="m3uRawInput" placeholder="#EXTM3U&#10;#EXTINF:-1,Example Channel&#10;https://example.com/live.m3u8"></textarea>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <input id="m3uFilter" type="text" placeholder="Search channels by name or group..." />
+          </div>
+          <button id="m3uParseRawBtn" class="btn-secondary" type="button">Parse Pasted M3U</button>
+        </div>
+        <div id="m3uList" class="list-box">
+          <div class="list-item"><span class="list-item-sub">Load an M3U playlist URL or paste M3U text above.</span></div>
+        </div>
+      </div>
+
+      <!-- TAB 5: QUEUE, FAVORITES & HISTORY -->
+      <div id="tab-queue" class="tab-panel">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <label style="margin:0">Up Next Queue</label>
+          <div class="btn-group">
+            <button id="playNextBtn" class="btn-primary btn-sm" type="button">Play Next</button>
+            <button id="clearQueueBtn" class="btn-secondary btn-sm" type="button">Clear Queue</button>
+          </div>
+        </div>
+        <div id="queueList" class="list-box"></div>
+
+        <label style="margin:4px 0 0">Favorites</label>
+        <div id="favList" class="list-box"></div>
+
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <label style="margin:0">Recent History</label>
+          <button id="clearHistoryBtn" class="btn-secondary btn-sm" type="button">Clear History</button>
+        </div>
+        <div id="historyList" class="list-box"></div>
+      </div>
+
+      <!-- TAB 6: PHONE REMOTE (QR CODE + PIN) -->
+      <div id="tab-phone" class="tab-panel">
+        <div class="qr-wrap">
+          <img id="qrImg" class="qr-img" alt="Phone Remote QR Code" style="display:none" />
+          <div class="grow" style="display:flex;flex-direction:column;gap:8px">
+            <div style="font-weight:600">Control from Your Phone on the Couch</div>
+            <div id="phoneUrlText" class="stream-url"></div>
+            <div id="phonePinText" class="hint"></div>
+            <div id="phoneHintText" class="hint"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="statusBox" class="status"></div>
+
+      <div id="nowPlaying" class="now-playing">
+        <img id="thumbImg" class="thumb" alt="" style="display:none" />
+        <div class="meta">
+          <div id="metaTitle" class="meta-title"></div>
+          <div id="metaSub" class="meta-sub"></div>
+          <div id="streamUrlBox" class="stream-url"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div id="encoderBar" class="encoder-bar">
+        <span id="encoderText">ffmpeg active</span>
+        <button id="stopStreamBtn" class="btn-secondary btn-sm" type="button">Stop Stream</button>
+      </div>
+      <label id="remoteLabel" style="margin:0">Roku Playback Controls</label>
+      <div class="remote-grid">
+        <button class="btn-secondary" type="button" data-key="Rev">&#9194; Rewind</button>
+        <button class="btn-secondary" type="button" data-key="Play">&#9199; Play / Pause</button>
+        <button class="btn-secondary" type="button" data-key="Fwd">&#9193; Forward</button>
+        <button class="btn-secondary" type="button" data-key="Back">&#8617; Back</button>
+        <button class="btn-secondary" type="button" data-key="Home">&#8962; Home</button>
+        <button class="btn-secondary" type="button" data-key="VolumeDown">Vol -</button>
+        <button class="btn-secondary" type="button" data-key="VolumeMute">Mute</button>
+        <button class="btn-secondary" type="button" data-key="VolumeUp">Vol +</button>
+      </div>
+    </div>
+    <div class="card">
+      <label style="margin:0">Companion Plugins &amp; Extensions</label>
+      <div class="hint">Install plugins to cast directly from VLC Media Player or Firefox browser tabs.</div>
+      <div class="btn-row">
+        <button id="installVlcPluginBtn" class="btn-secondary" type="button" title="Install the Universal LAN Stream Caster extension into VLC Media Player">+ Add VLC Plugin</button>
+        <button id="addFirefoxPluginBtn" class="btn-secondary" type="button" title="Install the Universal LAN Stream Caster extension in Firefox">+ Add Firefox Plugin</button>
+      </div>
+      <div id="pluginStatus" class="hint" style="display:none"></div>
+    </div>
+    <div class="hint" style="text-align:center;opacity:0.75;padding:4px 8px;border-top:1px solid var(--border);margin-top:4px">
+      <strong>Disclaimer:</strong> Provided "as is" for personal, lawful LAN use. The author is not responsible or liable for what you choose to play, stream, or cast, nor for where any video or media stream is hosted. You are solely responsible for complying with applicable laws and terms of service.
+    </div>
+    <div class="hint" id="versionFooter" style="text-align:center;opacity:0.75">Universal LAN Stream Caster</div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

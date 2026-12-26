@@ -1,6 +1,6 @@
 # Universal LAN Stream Caster
 
-**Version:** `2.3.1` | **Build:** `2026.12.25.7` | **License:** MIT
+**Version:** `2.4.0` | **Build:** `2026.12.25.8` | **License:** MIT
 
 A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
@@ -50,16 +50,19 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
 
 ```text
 Universal-LAN-Stream-Caster/
-├── roku_caster.py        # Main local web server, UI, extractors, proxy, subtitles & ffmpeg HLS manager
+├── caster.py             # Main local web server, API, extractors, proxy & subtitles
+├── hls_manager.py        # FFmpeg HLS remuxing, live capture encoding & header/URL sanitization
 ├── device_backends.py    # Multi-device discovery, casting, and remote control backends
-├── state_store.py        # Persistent JSON store for Queue, Favorites, and History
+├── state_store.py        # Persistent JSON store for Queue, Favorites, History & Media Library
+├── roku_caster.py        # Backwards-compatible CLI/module shim for caster.py
+├── static/               # Web UI frontend (index.html, style.css, app.js)
 ├── start.sh / start.bat  # One-click launchers for Linux/macOS and Windows
 ├── install-desktop.sh    # Linux / Steam Deck desktop shortcut & systemd --user auto-start installer
 ├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv, segno)
 ├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
-├── tests/                # Automated security & API unit tests
+├── tests/                # Automated security, core module, & extension unit tests (43 tests)
 ├── LICENSE               # MIT License
 └── README.md
 ```
@@ -148,8 +151,9 @@ playwright install chromium
 
 ### CLI Options
 ```bash
-python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 1234]
+python3 caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 1234]
 ```
+*(You can also run `python3 roku_caster.py` as a backwards-compatible alias.)*
 - `--host`: Interface to bind to (default `0.0.0.0` so your TV/streaming device can fetch local media, HLS, subtitles, and proxy streams).
 - `--port`: Port for the local server (default `8088`).
 - `--allow-lan-ui`: Enables the **Phone Remote** on your LAN (auto-generates a 4-digit PIN unless `--pin` is provided).
@@ -191,7 +195,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security and extension test suite (30 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, VLC Lua extension & sandbox compatibility, and Firefox `.xpi` packaging):
+Run the automated security, core module, and extension test suite (43 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, `StateStore`, `HlsRemuxManager`, M3U parsing, `device_backends`, static asset serving, VLC Lua extension & sandbox compatibility, and Firefox `.xpi` packaging):
 ```bash
 python3 -m unittest discover -s tests -v
 ```

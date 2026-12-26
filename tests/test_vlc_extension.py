@@ -314,7 +314,15 @@ print("ALL_LUA_CHECKS_PASSED")
         conn.close()
         self.assertEqual(resp.status, 200)
         self.assertIn('id="installVlcPluginBtn"', html)
-        self.assertIn("/api/vlc-plugin/install", html)
+        self.assertIn('src="/static/app.js"', html)
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/static/app.js", headers={"Host": f"localhost:{self.port}"})
+        js_resp = conn.getresponse()
+        js_body = js_resp.read().decode("utf-8")
+        conn.close()
+        self.assertEqual(js_resp.status, 200)
+        self.assertIn("/api/vlc-plugin/install", js_body)
 
         # 2. Cross-origin POST is rejected with 403
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
