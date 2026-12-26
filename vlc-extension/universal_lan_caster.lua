@@ -49,7 +49,7 @@ function descriptor()
         title = "Universal LAN Stream Caster",
         version = "1.0.0",
         author = "Universal LAN Stream Caster",
-        url = "https://github.com/dustinmac123-ux/roku-caster",
+        url = "https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster",
         shortdesc = "Cast current VLC video/stream to Roku, Chromecast, Apple TV, or Fire TV",
         description = "Sends the currently playing local file or network stream in VLC to your local Universal LAN Stream Caster server (roku_caster.py).",
         capabilities = { "input-listener" },

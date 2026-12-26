@@ -49,7 +49,7 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
 ## Project Structure
 
 ```text
-roku-caster/
+Universal-LAN-Stream-Caster/
 ├── roku_caster.py        # Main local web server, UI, extractors, proxy, subtitles & ffmpeg HLS manager
 ├── device_backends.py    # Multi-device discovery, casting, and remote control backends
 ├── state_store.py        # Persistent JSON store for Queue, Favorites, and History
@@ -80,8 +80,8 @@ roku-caster/
 
 ### One-Click Launch (Recommended)
 ```bash
-git clone https://github.com/dustinmac123-ux/roku-caster.git
-cd roku-caster
+git clone https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster.git
+cd Universal-LAN-Stream-Caster
 ./start.sh              # Linux / Steam Deck / macOS (or double-click start.bat on Windows)
 ```
 `start.sh` / `start.bat` automatically creates `.venv`, installs dependencies, starts the server, and opens **http://localhost:8088** in your browser.
