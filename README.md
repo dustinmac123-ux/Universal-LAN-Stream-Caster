@@ -56,6 +56,7 @@ roku-caster/
 ├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv, segno)
 ├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
+├── tests/                # Automated security & API unit tests
 ├── LICENSE               # MIT License
 └── README.md
 ```
@@ -158,8 +159,12 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 12
 
 - **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media endpoints (`/hls/*`, `/local/*`, `/sub/*`, `/proxy/*`) are served to the LAN so your casting device can fetch streams.
 - **Phone Remote PIN & brute-force protection:** When `--allow-lan-ui` is enabled, LAN clients authenticate with a 4-digit PIN (auto-generated unless `--pin` is set) using an `HttpOnly; SameSite=Lax` cookie, protected by per-IP rate limiting (5 failed attempts triggers a 60-second lockout).
-- **Restricted CORS:** Cross-origin requests are only permitted from browser extension origins (`chrome-extension://`, `moz-extension://`) and `localhost`.
-- **Input & target validation:** Casting and remote control targets are restricted to private/local IP addresses; `format_id`, URLs, local paths, and forwarded HTTP headers are strictly validated and sanitized against CRLF/protocol injection; dynamic UI lists render via `textContent` to prevent XSS.
+- **DNS rebinding, Origin, & Content-Type protection:** All control endpoints (`/`, `/api/*`, `OPTIONS`) enforce `Host` header validation (`localhost` or plain IPv4/IPv6 addresses only, returning `403` otherwise), reject unknown or `null` `Origin` headers with `403` (allowing `localhost`, the app's own LAN IP for Phone Remote, and `chrome-extension://` / `moz-extension://` origins), and require `Content-Type: application/json` (`415` otherwise) on all JSON `POST` routes (with a binary upload exception for `/api/capture/chunk`).
+- **Browser hardening & input validation:** Responses include `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` on the UI; casting and remote control targets are restricted to private/local IP addresses; `format_id`, URLs, local paths, JSON payloads, and forwarded HTTP headers are strictly validated and sanitized against CRLF/protocol injection; dynamic UI lists render via `textContent` to prevent XSS.
+- **Running security tests:** Verify the API security checks locally with:
+  ```bash
+  python3 -m unittest discover -s tests -v
+  ```
 - **Do not expose this server to the public internet.** It is designed strictly for trusted home/local networks.
 
 ---

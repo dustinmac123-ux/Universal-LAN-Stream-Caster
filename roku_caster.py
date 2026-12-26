@@ -3426,17 +3426,29 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self._send_cors_headers()
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def _read_json_body(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0 or length > 5_242_880:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError as exc:
+            raise ValueError("Invalid Content-Length header.") from exc
+        if length <= 0:
             return {}
+        if length > 5_242_880:
+            raise ValueError("Request body too large.")
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Invalid JSON body.") from exc
+        if not isinstance(data, dict):
+            raise ValueError("JSON body must be an object.")
+        return data
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -3469,6 +3481,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             body = HTML_PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -3574,8 +3588,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 return
             try:
                 body = self._read_json_body()
-            except json.JSONDecodeError:
-                self._send_json(400, {"error": "Invalid JSON body."})
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
                 return
             entered = str(body.get("pin", "")).strip()
             if LAN_PIN and not secrets.compare_digest(entered, LAN_PIN):
@@ -3626,8 +3640,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json_body()
-        except json.JSONDecodeError:
-            self._send_json(400, {"error": "Invalid JSON body."})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path == "/api/capture/start":
@@ -4080,7 +4094,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     start = int(parts[0])
                 if len(parts) > 1 and parts[1]:
                     end = min(int(parts[1]), file_size - 1)
-                if start >= file_size or start > end:
+                if start < 0 or start >= file_size or start > end:
                     self.send_error(416, "Requested Range Not Satisfiable")
                     return
                 status = 206

@@ -21,6 +21,19 @@ from state_store import StateStore
 
 
 class ApiSecurityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), roku_caster.RokuCasterHandler)
+        cls.port = cls.server.server_port
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()
         self._orig_state_store = roku_caster.STATE_STORE
@@ -35,15 +48,7 @@ class ApiSecurityTests(unittest.TestCase):
         roku_caster.AUTH_TOKENS.clear()
         roku_caster.PIN_FAILURES.clear()
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), roku_caster.RokuCasterHandler)
-        self.port = self.server.server_port
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
     def tearDown(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=5)
         roku_caster.STATE_STORE = self._orig_state_store
         roku_caster.ALLOW_LAN_UI = self._orig_allow_lan
         roku_caster.LAN_PIN = self._orig_pin
@@ -362,6 +367,66 @@ class ApiSecurityTests(unittest.TestCase):
             headers={"Host": f"192.168.1.50:{self.port}"},
         )
         self.assertEqual(status, 404)
+
+    def test_non_object_json_body_returns_400(self) -> None:
+        status, _, _ = self._request(
+            "POST",
+            "/api/local/folders/add",
+            body="[]",
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+
+    def test_html_and_api_security_headers(self) -> None:
+        status, headers, _ = self._request(
+            "GET",
+            "/",
+            headers={"Host": f"localhost:{self.port}"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+
+        status, api_headers, _ = self._request(
+            "GET",
+            "/api/capabilities",
+            headers={"Host": f"localhost:{self.port}"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(api_headers.get("X-Content-Type-Options"), "nosniff")
+
+    def test_pin_auth_flow_with_lan_ui_enabled(self) -> None:
+        roku_caster.ALLOW_LAN_UI = True
+        roku_caster.LAN_PIN = "4321"
+        host = f"192.168.1.50:{self.port}"
+        origin = f"http://{host}"
+
+        status, _, _ = self._request(
+            "POST",
+            "/api/auth/pin",
+            body=json.dumps({"pin": "0000"}),
+            headers={
+                "Host": host,
+                "Origin": origin,
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 401)
+
+        status, resp_headers, _ = self._request(
+            "POST",
+            "/api/auth/pin",
+            body=json.dumps({"pin": "4321"}),
+            headers={
+                "Host": host,
+                "Origin": origin,
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 200)
+        cookie = resp_headers.get("Set-Cookie") or ""
+        self.assertIn("caster_auth=", cookie)
+        self.assertIn("HttpOnly", cookie)
 
 
 if __name__ == "__main__":
