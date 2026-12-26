@@ -106,11 +106,13 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the extension toolbar icon (a badge displays how many streams were detected), pick your target device, and click **Cast**.
 
 #### Firefox
-1. Open `about:debugging#/runtime/this-firefox` in Firefox.
-2. Click **Load Temporary Add-on…** and select `extension-firefox/manifest.json` inside this repository.
-3. Click the puzzle/extensions icon in Firefox's toolbar, pin **Universal LAN Stream Caster**, and grant site access when prompted.
-4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the toolbar icon, pick your target device, and click **Cast**.
-   *(Note: Temporary add-ons in standard Firefox stay loaded until you close Firefox. For permanent unsigned installation, use Firefox Developer Edition / Nightly with `xpinstall.signatures.required` set to `false` in `about:config`, or sign it via Mozilla AMO as self-distributed.)*
+- **Quick setup from the Web UI:** Click **+ Add Firefox Plugin** at the top of the Universal LAN Stream Caster web UI (`http://localhost:8088`) to download the packaged `.xpi` add-on or copy `about:debugging#/runtime/this-firefox` and your local `extension-firefox/manifest.json` path.
+- **Manual steps:**
+  1. Open `about:debugging#/runtime/this-firefox` in Firefox.
+  2. Click **Load Temporary Add-on…** and select `extension-firefox/manifest.json` (or the downloaded `.xpi`).
+  3. Click the puzzle/extensions icon in Firefox's toolbar, pin **Universal LAN Stream Caster**, and grant site access when prompted.
+  4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the toolbar icon, pick your target device, and click **Cast**.
+     *(Note: Temporary add-ons in standard Firefox stay loaded until you close Firefox. For permanent unsigned installation, use Firefox Developer Edition / Nightly / LibreWolf with `xpinstall.signatures.required` set to `false` in `about:config` — clicking **Download .xpi Package** installs it directly — or sign it via Mozilla AMO as self-distributed.)*
 
 ### Optional: Install the VLC Media Player Extension
 Cast the currently playing local video or network stream directly from VLC:

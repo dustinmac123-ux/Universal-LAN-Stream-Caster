@@ -37,6 +37,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+import zipfile
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -186,9 +187,32 @@ def get_capabilities() -> dict[str, Any]:
         "hw_encoder": detect_hw_encoder(),
         "playwright": has_playwright,
         "vlc_plugin_installed": is_vlc_plugin_installed(),
+        "firefox_manifest_path": str(get_firefox_manifest_path()),
     }
     caps.update(backends.get_device_capabilities())
     return caps
+
+
+def get_firefox_extension_dir() -> Path:
+    return Path(__file__).resolve().parent / "extension-firefox"
+
+
+def get_firefox_manifest_path() -> Path:
+    return get_firefox_extension_dir() / "manifest.json"
+
+
+def build_firefox_xpi_bytes() -> bytes:
+    """Package extension-firefox/ into an in-memory .xpi WebExtension archive."""
+    ext_dir = get_firefox_extension_dir()
+    if not (ext_dir / "manifest.json").is_file():
+        raise FileNotFoundError(f"Bundled Firefox extension not found at {ext_dir}")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(ext_dir.rglob("*")):
+            if file_path.is_file():
+                rel = file_path.relative_to(ext_dir).as_posix()
+                zf.write(file_path, arcname=rel)
+    return buf.getvalue()
 
 
 def get_vlc_extension_dirs() -> list[Path]:
@@ -1650,13 +1674,37 @@ HTML_PAGE = """<!DOCTYPE html>
       <div id="pinErr" class="hint" style="color:#ff9aa5"></div>
     </div>
   </div>
+  <div id="firefoxModal" class="pin-overlay">
+    <div class="pin-box" style="max-width:460px">
+      <h2 style="margin:0;font-size:1.1rem">Add Firefox Plugin</h2>
+      <div class="hint">Install the companion Firefox extension to detect &amp; cast .m3u8 / .mp4 streams from any browser tab.</div>
+      <div class="btn-row">
+        <a id="downloadFirefoxXpiBtn" class="btn-primary" href="/api/firefox-plugin/download" download="universal-lan-stream-caster-firefox.xpi" style="text-decoration:none;text-align:center">Download .xpi Package</a>
+        <button id="copyFirefoxDebugBtn" class="btn-secondary" type="button">Copy about:debugging URL</button>
+      </div>
+      <div class="hint" style="line-height:1.45">
+        <strong>Standard Firefox:</strong> Open <code>about:debugging#/runtime/this-firefox</code>, click <strong>Load Temporary Add-on…</strong>, and select either the downloaded <code>.xpi</code> or:
+      </div>
+      <div class="row" style="gap:6px">
+        <input id="firefoxManifestPathInput" type="text" readonly class="grow" style="font-family:monospace;font-size:0.78rem" />
+        <button id="copyFirefoxPathBtn" class="btn-secondary" type="button">Copy Path</button>
+      </div>
+      <div class="hint"><strong>Firefox Developer Edition / Nightly / LibreWolf:</strong> With <code>xpinstall.signatures.required</code> set to <code>false</code>, clicking <strong>Download .xpi Package</strong> installs it permanently.</div>
+      <div class="btn-row" style="justify-content:flex-end">
+        <button id="closeFirefoxModalBtn" class="btn-secondary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
   <div class="container">
     <div>
       <h1>Universal LAN Stream Caster</h1>
       <p class="subtitle">Cast web videos, live streams, browser tabs, local files, and IPTV playlists to Roku, Chromecast, Apple TV, or Fire TV Stick.</p>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
         <div id="capBadges" class="badges"></div>
-        <button id="installVlcPluginBtn" class="pill-btn" type="button" title="Install the Universal LAN Stream Caster extension into VLC Media Player">+ Add VLC Plugin</button>
+        <div class="pill-row">
+          <button id="installVlcPluginBtn" class="pill-btn" type="button" title="Install the Universal LAN Stream Caster extension into VLC Media Player">+ Add VLC Plugin</button>
+          <button id="addFirefoxPluginBtn" class="pill-btn" type="button" title="Install the Universal LAN Stream Caster extension in Firefox">+ Add Firefox Plugin</button>
+        </div>
       </div>
     </div>
 
@@ -2216,7 +2264,52 @@ HTML_PAGE = """<!DOCTYPE html>
             vlcBtn.classList.remove('active');
           }
         }
+        const ffPathInput = document.getElementById('firefoxManifestPathInput');
+        if (ffPathInput && caps.firefox_manifest_path) {
+          ffPathInput.value = caps.firefox_manifest_path;
+        }
       } catch {}
+    }
+
+    const firefoxModal = document.getElementById('firefoxModal');
+    const addFirefoxPluginBtn = document.getElementById('addFirefoxPluginBtn');
+    const closeFirefoxModalBtn = document.getElementById('closeFirefoxModalBtn');
+    const copyFirefoxDebugBtn = document.getElementById('copyFirefoxDebugBtn');
+    const copyFirefoxPathBtn = document.getElementById('copyFirefoxPathBtn');
+    const firefoxManifestPathInput = document.getElementById('firefoxManifestPathInput');
+
+    if (addFirefoxPluginBtn && firefoxModal) {
+      addFirefoxPluginBtn.addEventListener('click', () => {
+        firefoxModal.classList.add('show');
+      });
+    }
+    if (closeFirefoxModalBtn && firefoxModal) {
+      closeFirefoxModalBtn.addEventListener('click', () => {
+        firefoxModal.classList.remove('show');
+      });
+    }
+    if (firefoxModal) {
+      firefoxModal.addEventListener('click', (e) => {
+        if (e.target === firefoxModal) firefoxModal.classList.remove('show');
+      });
+    }
+    if (copyFirefoxDebugBtn) {
+      copyFirefoxDebugBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText('about:debugging#/runtime/this-firefox');
+          copyFirefoxDebugBtn.textContent = 'Copied ✓';
+          setTimeout(() => { copyFirefoxDebugBtn.textContent = 'Copy about:debugging URL'; }, 1800);
+        } catch {}
+      });
+    }
+    if (copyFirefoxPathBtn && firefoxManifestPathInput) {
+      copyFirefoxPathBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(firefoxManifestPathInput.value);
+          copyFirefoxPathBtn.textContent = 'Copied ✓';
+          setTimeout(() => { copyFirefoxPathBtn.textContent = 'Copy Path'; }, 1800);
+        } catch {}
+      });
     }
 
     const installVlcPluginBtn = document.getElementById('installVlcPluginBtn');
@@ -3571,6 +3664,25 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/capabilities":
             self._send_json(200, get_capabilities())
+            return
+
+        if parsed.path == "/api/firefox-plugin/download":
+            try:
+                xpi_bytes = build_firefox_xpi_bytes()
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self.send_response(200)
+            self._send_cors_headers()
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Type", "application/x-xpinstall")
+            self.send_header(
+                "Content-Disposition",
+                'attachment; filename="universal-lan-stream-caster-firefox.xpi"',
+            )
+            self.send_header("Content-Length", str(len(xpi_bytes)))
+            self.end_headers()
+            self.wfile.write(xpi_bytes)
             return
 
         if parsed.path == "/api/status":

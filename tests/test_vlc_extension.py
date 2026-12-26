@@ -338,6 +338,61 @@ print("ALL_LUA_CHECKS_PASSED")
             self.assertIn(str(installed_file), data["installed_paths"])
             self.assertTrue(roku_caster.is_vlc_plugin_installed())
 
+    def test_firefox_plugin_download_and_ui_button(self) -> None:
+        import http.client
+        import io
+        import json
+        import zipfile
+
+        # 1. Button & modal are present in the HTML UI
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/", headers={"Host": f"localhost:{self.port}"})
+        resp = conn.getresponse()
+        html = resp.read().decode("utf-8")
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertIn('id="addFirefoxPluginBtn"', html)
+        self.assertIn("/api/firefox-plugin/download", html)
+
+        # 2. Cross-origin GET to download endpoint is rejected with 403
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(
+            "GET",
+            "/api/firefox-plugin/download",
+            headers={
+                "Host": f"localhost:{self.port}",
+                "Origin": "https://evil.example",
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 403)
+
+        # 3. Local GET returns a valid .xpi zip containing the Firefox extension files
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(
+            "GET",
+            "/api/firefox-plugin/download",
+            headers={"Host": f"localhost:{self.port}"},
+        )
+        resp = conn.getresponse()
+        xpi_bytes = resp.read()
+        content_type = resp.headers.get("Content-Type")
+        conn.close()
+
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(content_type, "application/x-xpinstall")
+        with zipfile.ZipFile(io.BytesIO(xpi_bytes), "r") as zf:
+            names = set(zf.namelist())
+            self.assertTrue(
+                {"manifest.json", "background.js", "popup.html", "popup.js"}.issubset(names),
+                f"Unexpected XPI contents: {names}",
+            )
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            self.assertEqual(manifest["manifest_version"], 3)
+            self.assertIn("gecko", manifest["browser_specific_settings"])
+
 
 if __name__ == "__main__":
     unittest.main()
