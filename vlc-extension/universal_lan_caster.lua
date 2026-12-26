@@ -47,7 +47,7 @@ local settings = {
 function descriptor()
     return {
         title = "Universal LAN Stream Caster",
-        version = "1.0.0",
+        version = "1.0.1",
         author = "Universal LAN Stream Caster",
         url = "https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster",
         shortdesc = "Cast current VLC video/stream to Roku, Chromecast, Apple TV, or Fire TV",

@@ -48,8 +48,8 @@ from state_store import StateStore
 
 STATE_STORE = StateStore()
 
-APP_VERSION = "2.3.0"
-BUILD_NUMBER = "2026.12.25.6"
+APP_VERSION = "2.3.1"
+BUILD_NUMBER = "2026.12.25.7"
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
 

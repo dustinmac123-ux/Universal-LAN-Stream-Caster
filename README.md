@@ -1,6 +1,6 @@
 # Universal LAN Stream Caster
 
-**Version:** `2.3.0` | **Build:** `2026.12.25.6` | **License:** MIT
+**Version:** `2.3.1` | **Build:** `2026.12.25.7` | **License:** MIT
 
 A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
@@ -191,7 +191,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security and extension test suite (29 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, VLC Lua extension, and Firefox `.xpi` packaging):
+Run the automated security and extension test suite (30 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, VLC Lua extension & sandbox compatibility, and Firefox `.xpi` packaging):
 ```bash
 python3 -m unittest discover -s tests -v
 ```
