@@ -414,12 +414,19 @@ async function scanRokus() {
       }
       if (!rokuIpInput.value.trim()) {
         rokuIpInput.value = data.devices[0].ip;
+        rokuSelect.value = data.devices[0].ip;
         localStorage.setItem('caster_ip_' + activeDevice, data.devices[0].ip);
         if (activeDevice === 'firetv' && data.devices[0].mode) {
           firetvModeSelect.value = data.devices[0].mode;
         }
+        setStatus(`Auto-selected ${data.devices[0].name} (${data.devices[0].ip}) — ready to cast!`, 'ok');
+      } else {
+        const curIp = rokuIpInput.value.trim();
+        if (data.devices.some((d) => d.ip === curIp)) {
+          rokuSelect.value = curIp;
+        }
+        setStatus(`Found ${data.devices.length} ${label} device(s).`, 'ok');
       }
-      setStatus(`Found ${data.devices.length} ${label} device(s).`, 'ok');
     }
   } catch (err) {
     setStatus(err.message, 'err');
@@ -461,6 +468,11 @@ async function runCast(doCast) {
     if (!res.ok) throw new Error(data.error || 'Request failed');
 
     showMediaInfo(data);
+    const retryBtn = document.getElementById('retryRemuxBtn');
+    if (retryBtn) {
+      const canRetry = doCast && !data.remuxed && Boolean(url);
+      retryBtn.style.display = canRetry ? 'inline-block' : 'none';
+    }
     if (doCast) {
       localStorage.setItem('caster_ip_' + activeDevice, target.target_ip);
       setStatus(`Casting "${data.title}" to ${label} (${target.target_ip})!`, 'ok');
@@ -469,6 +481,11 @@ async function runCast(doCast) {
     }
   } catch (err) {
     setStatus(err.message, 'err');
+    const retryBtn = document.getElementById('retryRemuxBtn');
+    if (retryBtn && doCast && url && (!forceRemuxCheckbox.checked || !useProxyCheckbox.checked)) {
+      nowPlaying.classList.add('show');
+      retryBtn.style.display = 'inline-block';
+    }
   } finally {
     castBtn.disabled = false;
     extractBtn.disabled = false;
@@ -1091,24 +1108,72 @@ async function addFavorite(title, url, kind = 'web') {
   }
 }
 
+let latestPhoneInfo = { lan_url: '', pin: '', allow_lan_ui: false };
+
 async function loadPhoneRemote() {
   try {
     const res = await fetch('/api/phone-remote');
     if (!res.ok) return;
     const data = await res.json();
+    latestPhoneInfo = data;
     phoneUrlText.textContent = data.lan_url;
     if (data.qr_svg) {
       qrImg.src = data.qr_svg;
       qrImg.style.display = 'block';
     }
+    const copyPhoneBtn = document.getElementById('copyPhoneInfoBtn');
+    const copyCmdBtn = document.getElementById('copyLanCmdBtn');
     if (data.allow_lan_ui) {
       phonePinText.textContent = data.pin ? `Phone Remote PIN: ${data.pin}` : 'Phone Remote is enabled (no PIN).';
       phoneHintText.textContent = 'Scan this QR code on your phone (connected to the same Wi-Fi) to open the remote.';
+      if (copyPhoneBtn) copyPhoneBtn.style.display = 'inline-block';
+      if (copyCmdBtn) copyCmdBtn.style.display = 'none';
     } else {
       phonePinText.textContent = 'LAN Phone Remote is currently disabled for security.';
-      phoneHintText.textContent = 'To enable it, start the server with: python3 roku_caster.py --allow-lan-ui (auto-generates a 4-digit PIN).';
+      phoneHintText.textContent = 'To enable it, start the server with: ./start.sh --allow-lan-ui --https (auto-generates a 4-digit PIN).';
+      if (copyPhoneBtn) copyPhoneBtn.style.display = 'none';
+      if (copyCmdBtn) copyCmdBtn.style.display = 'inline-block';
     }
   } catch {}
+}
+
+const copyPhoneInfoBtn = document.getElementById('copyPhoneInfoBtn');
+if (copyPhoneInfoBtn) {
+  copyPhoneInfoBtn.addEventListener('click', async () => {
+    const lines = [`Universal LAN Stream Caster Phone Remote`, `URL: ${latestPhoneInfo.lan_url || ''}`];
+    if (latestPhoneInfo.pin) lines.push(`PIN: ${latestPhoneInfo.pin}`);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      copyPhoneInfoBtn.textContent = 'Copied Link & PIN ✓';
+      setStatus('Copied Phone Remote link & PIN to clipboard.', 'ok');
+      setTimeout(() => { copyPhoneInfoBtn.textContent = 'Copy Phone Link & PIN'; }, 1800);
+    } catch {
+      setStatus('Could not copy automatically — copy the URL and PIN shown above.', 'info');
+    }
+  });
+}
+
+const copyLanCmdBtn = document.getElementById('copyLanCmdBtn');
+if (copyLanCmdBtn) {
+  copyLanCmdBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText('./start.sh --allow-lan-ui --https');
+      copyLanCmdBtn.textContent = 'Copied Command ✓';
+      setStatus('Copied ./start.sh --allow-lan-ui --https to clipboard.', 'ok');
+      setTimeout(() => { copyLanCmdBtn.textContent = 'Copy Enable Command'; }, 1800);
+    } catch {}
+  });
+}
+
+const retryRemuxBtn = document.getElementById('retryRemuxBtn');
+if (retryRemuxBtn) {
+  retryRemuxBtn.addEventListener('click', () => {
+    forceRemuxCheckbox.checked = true;
+    useProxyCheckbox.checked = true;
+    updateRefererVisibility();
+    retryRemuxBtn.style.display = 'none';
+    runCast(true);
+  });
 }
 
 async function pollEncoderStatus() {
@@ -1291,8 +1356,11 @@ function renderLibrary() {
     sp.className = 'list-item-sub';
     sp.textContent = allItems.length
       ? 'No videos match your current filter/search.'
-      : 'Library is empty. Pick folders in "Scan Folders" and click "Scan Media".';
+      : 'Library is empty. Auto-scan your default folders or pick custom ones in "Scan Folders".';
     row.appendChild(sp);
+    if (!allItems.length && (libraryData.suggested || []).length) {
+      row.appendChild(mkBtn('Auto-Scan My Videos & Downloads', 'btn-primary btn-sm', autoScanDefaultFolders));
+    }
     libraryList.appendChild(row);
     return;
   }
@@ -1337,6 +1405,24 @@ async function loadLibrary() {
     renderFoldersManager();
     renderLibrary();
   } catch {}
+}
+
+async function autoScanDefaultFolders() {
+  const suggested = libraryData.suggested || [];
+  const defaults = suggested.filter((s) => /videos|downloads|movies/i.test(s.label));
+  const picks = defaults.length ? defaults : suggested.slice(0, 3);
+  if (!picks.length) return setStatus('No default media folders found — add a folder in "Scan Folders".', 'info');
+  setStatus(`Adding ${picks.length} default folder(s) and scanning media...`, 'info');
+  for (const s of picks) {
+    try {
+      await fetch('/api/local/folders/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: s.path, label: s.label }),
+      });
+    } catch {}
+  }
+  await scanMediaLibrary();
 }
 
 async function addLibraryFolder(path, label = '') {

@@ -138,54 +138,11 @@
           <input id="videoUrl" type="url" placeholder="https://..." autocomplete="off" />
         </div>
 
-        <div class="row">
-          <div class="grow">
-            <label for="extractorMode">Source Extractor</label>
-            <select id="extractorMode">
-              <option value="auto">Auto (yt-dlp &rarr; Streamlink fallback)</option>
-              <option value="ytdlp">yt-dlp (YouTube, Vimeo, Archive.org, 1000+ sites)</option>
-              <option value="streamlink">Streamlink (Live streams: Twitch, Kick, public TV)</option>
-              <option value="playwright">Browser Sniffer (Playwright — optional)</option>
-              <option value="direct">Direct Stream URL (skip extractor: .mp4 / .m3u8)</option>
-            </select>
-          </div>
-          <div class="grow">
-            <label for="qualityMode">Format Preference</label>
-            <select id="qualityMode">
-              <option value="auto">Auto (Best MP4 or HLS)</option>
-              <option value="mp4">Prefer Direct MP4</option>
-              <option value="hls">Prefer HLS (.m3u8)</option>
-            </select>
-          </div>
-        </div>
-
         <div id="formatPickerWrap" style="display:none">
           <label for="formatIdSelect">Specific Video Quality / Resolution</label>
           <select id="formatIdSelect">
             <option value="">Auto (Best Compatible)</option>
           </select>
-        </div>
-
-        <label class="checkbox-row">
-          <input id="nativeApp" type="checkbox" checked />
-          <span>Launch native Roku app when available (YouTube, Vimeo, Tubi)</span>
-        </label>
-        <label class="checkbox-row">
-          <input id="forceRemux" type="checkbox" />
-          <span>Remux through ffmpeg to local HLS (fixes split audio/video or unsupported containers)</span>
-        </label>
-        <label class="checkbox-row">
-          <input id="useHwEncode" type="checkbox" />
-          <span id="hwEncodeLabel">Use GPU hardware encoding when transcoding (auto-fallback to CPU)</span>
-        </label>
-        <label class="checkbox-row">
-          <input id="useProxy" type="checkbox" />
-          <span>Proxy stream through this computer (forwards Referer / User-Agent headers)</span>
-        </label>
-
-        <div id="refererWrap" style="display:none">
-          <label for="customReferer">Optional Referer Header</label>
-          <input id="customReferer" type="url" placeholder="https://example.com/" autocomplete="off" />
         </div>
 
         <div class="row">
@@ -195,6 +152,54 @@
           <button id="webQueueBtn" class="btn-secondary" type="button">+ Queue</button>
           <button id="webFavBtn" class="btn-secondary" type="button">&#9733; Favorite</button>
         </div>
+
+        <details class="advanced-options" id="advancedWebOptions">
+          <summary>Advanced Stream Options (Extractor, Quality, Remux, GPU, Proxy)</summary>
+          <div class="advanced-body">
+            <div class="row">
+              <div class="grow">
+                <label for="extractorMode">Source Extractor</label>
+                <select id="extractorMode">
+                  <option value="auto">Auto (yt-dlp &rarr; Streamlink fallback)</option>
+                  <option value="ytdlp">yt-dlp (YouTube, Vimeo, Archive.org, 1000+ sites)</option>
+                  <option value="streamlink">Streamlink (Live streams: Twitch, Kick, public TV)</option>
+                  <option value="playwright">Browser Sniffer (Playwright — optional)</option>
+                  <option value="direct">Direct Stream URL (skip extractor: .mp4 / .m3u8)</option>
+                </select>
+              </div>
+              <div class="grow">
+                <label for="qualityMode">Format Preference</label>
+                <select id="qualityMode">
+                  <option value="auto">Auto (Best MP4 or HLS)</option>
+                  <option value="mp4">Prefer Direct MP4</option>
+                  <option value="hls">Prefer HLS (.m3u8)</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="checkbox-row">
+              <input id="nativeApp" type="checkbox" checked />
+              <span>Launch native Roku app when available (YouTube, Vimeo, Tubi)</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="forceRemux" type="checkbox" />
+              <span>Remux through ffmpeg to local HLS (fixes split audio/video or unsupported containers)</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="useHwEncode" type="checkbox" />
+              <span id="hwEncodeLabel">Use GPU hardware encoding when transcoding (auto-fallback to CPU)</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="useProxy" type="checkbox" />
+              <span>Proxy stream through this computer (forwards Referer / User-Agent headers)</span>
+            </label>
+
+            <div id="refererWrap" style="display:none">
+              <label for="customReferer">Optional Referer Header</label>
+              <input id="customReferer" type="url" placeholder="https://example.com/" autocomplete="off" />
+            </div>
+          </div>
+        </details>
       </div>
 
       <!-- TAB 2: LIVE BROWSER TAB / SCREEN CAPTURE -->
@@ -357,6 +362,10 @@
             <div id="phoneUrlText" class="stream-url"></div>
             <div id="phonePinText" class="hint"></div>
             <div id="phoneHintText" class="hint"></div>
+            <div class="row" style="margin-top:2px">
+              <button id="copyPhoneInfoBtn" class="btn-primary btn-sm" type="button" style="display:none">Copy Phone Link &amp; PIN</button>
+              <button id="copyLanCmdBtn" class="btn-secondary btn-sm" type="button" style="display:none">Copy Enable Command</button>
+            </div>
           </div>
         </div>
       </div>
@@ -369,6 +378,9 @@
           <div id="metaTitle" class="meta-title"></div>
           <div id="metaSub" class="meta-sub"></div>
           <div id="streamUrlBox" class="stream-url"></div>
+          <div style="margin-top:8px">
+            <button id="retryRemuxBtn" class="btn-secondary btn-sm" type="button" style="display:none">Not playing on TV? Retry with Auto-Remux + Proxy</button>
+          </div>
         </div>
       </div>
     </div>
