@@ -194,14 +194,14 @@ playwright install chromium
 ## Usage Instructions
 
 1. **Pick a Device Tab:** Choose **Roku**, **Chromecast**, **Apple TV**, or **Fire TV Stick** at the top of the page.
-2. **Select Your Device:** Click **Scan Network** to auto-discover devices on your LAN, or enter the device's local IP address manually (saved per device tab).
+2. **Select Your Device:** Your first discovered device on the network is **auto-selected** on startup (or click **Scan Network** / enter the local IP manually — saved per device tab).
 3. **Choose a Source Tab:**
-   - **Web URL / Live:** Paste a webpage, live stream, or direct `.mp4`/`.m3u8` URL. Optionally click **Load Qualities** to choose a specific resolution, **+ Queue** to queue it for later, or **★ Favorite** to bookmark it, then click **Extract & Cast**.
+   - **Web URL / Live:** Paste a webpage, live stream, or direct `.mp4`/`.m3u8` URL and click **Extract & Cast**. Optional power-user settings (Extractor, Quality, Remux, GPU encoding, Proxy, Referer) are tucked inside **`▸ Advanced Stream Options`**, and if a stream doesn't play on your TV, click **"Not playing on TV? Retry with Auto-Remux + Proxy"** in the Now Playing card.
    - **Cast Tab / Screen:** Click **Start Casting Tab / Screen**, select a browser tab or screen, check **"Also share tab audio"**, and wait ~5–8 seconds for live HLS buffering. (Enable **GPU hardware encoding** if supported on your system for lower CPU usage.)
-   - **Local Files:** Pick folders in **Scan Folders** (or use quick-add for Videos/Downloads/SD cards), click **Scan Media**, and browse your indexed **Media Library** by category (**All**, **Movies**, **TV Shows**, **Recent**, **With Subtitles**), folder, search, or sort — or switch to **Folder Browser** to navigate directly.
+   - **Local Files:** Click **Auto-Scan My Videos & Downloads** for instant one-click setup, or pick custom folders in **Scan Folders** and click **Scan Media**. Browse your indexed **Media Library** by category (**All**, **Movies**, **TV Shows**, **Recent**, **With Subtitles**), folder, search, or sort — or switch to **Folder Browser** to navigate directly.
    - **IPTV / M3U:** Load an `.m3u` URL or paste M3U text, search channels, and click **Cast**.
    - **Queue / History:** Manage your persistent **Up Next Queue** (**Play Next**, remove, clear), **Favorites**, and **Recent History**.
-   - **Phone Remote:** View the LAN URL, 4-digit PIN, and scannable **QR code** to control casting from your phone on the same Wi-Fi (when started with `--allow-lan-ui`).
+   - **Phone Remote:** View the LAN URL, 4-digit PIN, and scannable **QR code** — or click **Copy Phone Link & PIN** to send both to your phone in one click (when started with `--allow-lan-ui`).
 4. **Control Playback with Device Remotes & Monitor Encoding:** Use the dedicated physical-style remote below the source card (automatically matching **Roku**, **Chromecast**, **Apple TV**, or **Fire TV Stick**, with Roku text typing, channel shortcuts, and optional PC keyboard navigation). Whenever `ffmpeg` is actively remuxing or live-capturing, a live status bar displays the mode, encoder, elapsed time, and a **Stop Stream** button, and a floating toast shows instant status feedback.
 
 ### CLI Options
