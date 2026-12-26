@@ -47,8 +47,8 @@ from state_store import StateStore
 
 STATE_STORE = StateStore()
 
-APP_VERSION = "2.1.0"
-BUILD_NUMBER = "2026.12.25.3"
+APP_VERSION = "2.1.1"
+BUILD_NUMBER = "2026.12.25.4"
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
 
@@ -1736,7 +1736,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const DEVICE_META = {
       roku: {
         label: 'Roku',
-        hint: 'Tip: If Roku returns HTTP 403, enable Settings → System → Advanced system settings → Control by mobile apps → Enabled/Permissive.',
+        hint: 'Tip: YouTube/Vimeo/Tubi launch natively. For Cast Tab, Local Files, or IPTV on Roku OS 14–16, enable Settings → Apple AirPlay and HomeKit → AirPlay: On (Require Code: Off).',
       },
       chromecast: {
         label: 'Chromecast',
@@ -2660,6 +2660,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        if status >= 400 and payload.get("error"):
+            sys.stderr.write(f"[ERROR {status}] {payload['error']}\n")
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self._send_cors_headers()

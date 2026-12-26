@@ -1,6 +1,6 @@
 # Universal LAN Stream Caster
 
-**Version:** `2.1.0` | **Build:** `2026.12.25.3` | **License:** MIT
+**Version:** `2.1.1` | **Build:** `2026.12.25.4` | **License:** MIT
 
 A lightweight, self-hosted Python web application and companion Chrome/Chromium & Firefox browser extension for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
@@ -141,7 +141,7 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 12
 
 ## Device Setup & Troubleshooting
 
-- **Roku (HTTP 403 error):** Go to **Settings → System → Advanced system settings → Control by mobile apps** and set it to **Enabled** or **Permissive**.
+- **Roku (Roku OS 14–16+):** YouTube, Vimeo, and Tubi launch natively via ECP. Because Roku OS 14–16 removed the legacy Play On Roku (`15985`) endpoint, casting **Cast Tab / Screen**, **Local Files**, **IPTV**, or arbitrary `yt-dlp` streams automatically falls back to **AirPlay** — enable **Settings → Apple AirPlay and HomeKit → AirPlay: On** (and set **Require Code** to **Off**) on your Roku TV. For remote controls, also ensure **Settings → System → Advanced system settings → Control by mobile apps** is **Enabled** or **Permissive**.
 - **Chromecast / Google TV:** Uses standard Cast port `8009` on your local Wi-Fi.
 - **Apple TV (AirPlay):** Go to **Settings → AirPlay and HomeKit → Allow Access** and set it to **Anyone on the Same Network** for passwordless AirPlay casting.
 - **Fire TV Stick:**

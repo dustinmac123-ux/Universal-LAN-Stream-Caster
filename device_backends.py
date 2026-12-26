@@ -258,7 +258,21 @@ def _cast_roku(ip: str, stream_url: str, title: str, video_format: str) -> None:
             "videoFormat": video_format,
         }
     )
-    _roku_post(ip, f"/input/{PLAY_ON_ROKU_APP_ID}?{params}")
+    try:
+        _roku_post(ip, f"/input/{PLAY_ON_ROKU_APP_ID}?{params}")
+        return
+    except RuntimeError as ecp_err:
+        # Modern Roku OS (14/15/16+) removed/restricted /input/15985 (Play On Roku).
+        # Automatically fall back to AirPlay if the Roku TV has AirPlay enabled!
+        try:
+            _cast_appletv(ip, stream_url)
+            return
+        except Exception as airplay_err:
+            raise RuntimeError(
+                f"Roku ECP Play-On-Roku failed ({ecp_err}) and AirPlay fallback failed ({airplay_err}). "
+                "On Roku OS 14–16, enable AirPlay on your TV: Settings -> Apple AirPlay and HomeKit -> "
+                "AirPlay: On (set Require Code to Off), then try again."
+            ) from ecp_err
 
 
 def _remote_roku(ip: str, key: str) -> None:
