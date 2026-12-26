@@ -229,6 +229,10 @@ python3 -m unittest discover -s tests -v
 
 ---
 
+## Contributing
+
+Pull requests, bug reports, device fixes, and feature ideas are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, test commands, and PR guidelines.
+
 ## License
 
 Licensed under the [MIT License](LICENSE).
