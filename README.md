@@ -4,15 +4,17 @@
 
 **Version:** `2.5.0` | **Build:** `2026.12.26.1` | **License:** MIT
 
-A lightweight, self-hosted Python web application with built-in physical-style TV remotes and companion Chrome/Chromium, Firefox, and VLC Media Player extensions — plus native Android, iOS, and PWA mobile apps — for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
+## Synopsis
+
+**Universal LAN Stream Caster** is a self-hosted, zero-framework Python web application that turns your computer (Linux, Steam Deck, macOS, or Windows) into a unified casting hub and TV remote for your home Wi-Fi. Instead of juggling separate apps for each streaming box, you can cast web videos, live streams, browser tabs, local media libraries (with subtitles), and IPTV playlists directly to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick** devices — complete with authentic physical-style on-screen remotes, Chrome/Firefox/VLC companion extensions, a PIN-protected Phone Remote (with QR code & optional HTTPS), and native Android, iOS, and PWA mobile apps.
 
 ---
 
-## General Info
+## Key Features & General Info
 
-Universal LAN Stream Caster runs locally on your computer (Linux, Steam Deck, macOS, or Windows) using Python's built-in standard-library HTTP server — **no web framework required**.
+Universal LAN Stream Caster runs locally using Python's built-in standard-library HTTP server — **no web framework or cloud account required**.
 
-Because smart TVs and streaming sticks communicate over local-network discovery protocols (SSDP, mDNS/Zeroconf, ECP, AirPlay, ADB, and UPnP/DLNA), the server runs on your own Wi-Fi/LAN and serves extracted, proxied, or live-remuxed streams directly to your TV.
+Because smart TVs and streaming sticks communicate over local-network discovery protocols (SSDP, mDNS/Zeroconf, ECP, AirPlay, ADB, and UPnP/DLNA), the server runs directly on your own Wi-Fi/LAN and serves extracted, proxied, or live-remuxed streams straight to your TV with dynamic device-themed UI accents and floating status toasts.
 
 ### Supported Target Devices (Separated by Tabs in the UI)
 
@@ -45,12 +47,12 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
     - **Chromecast / Google TV Remote:** Snow-white pebble layout with circular Seek (±15s) / Volume / Play-Pause ring, Stop/Quit Cast, and Mute.
     - **Apple TV Siri Remote:** Brushed-silver aluminum chassis with circular clickpad D-Pad + Select, Power/Sleep, Back/Menu, TV/Home, Play/Pause, Skip, Mute, and vertical Volume rocker.
     - **Fire TV Stick Remote:** Matte-black Alexa Voice Remote layout with circular D-Pad + Select, Power, Back/Home/Menu, playback controls, and Volume/Mute.
-- **Phone Remote (QR Code + 4-Digit PIN):**
-  - Start with `--allow-lan-ui` (auto-generates a 4-digit PIN, or set your own with `--pin 1234`) and scan the **QR code** in the **Phone Remote** tab to control casting from your phone on the couch.
-- **Companion Browser Extensions (`extension/` for Chrome/Chromium & `extension-firefox/` for Firefox):**
-  - Detects `.m3u8` and `.mp4` streams playing in your active browser tab (along with `Referer` / `Origin` / `User-Agent` headers) and casts them to your chosen device (Roku, Chromecast, Apple TV, or Fire TV) in one click.
-- **VLC Media Player Extension (`vlc-extension/`):**
-  - Self-contained Lua extension (`universal_lan_caster.lua`) that casts whatever local video file or network stream is currently playing in VLC directly to Roku, Chromecast, Apple TV, or Fire TV (with device discovery, subtitle/HLS remux toggles, queue support, auto-pause, and playback remote controls).
+- **Phone Remote (QR Code + 4-Digit PIN + Optional HTTPS):**
+  - Start with `--allow-lan-ui` (auto-generates a 4-digit PIN, or set your own with `--pin 1234`; add `--https` for encrypted TLS 1.2+ on port `8443`) and scan the **QR code** in the **Phone Remote** tab to control casting from your phone on the couch.
+- **Companion Plugins, Extensions & Apps (Built Into the Web UI):**
+  - **Chrome / Chromium / Edge / Brave (`extension/`) & Firefox (`extension-firefox/`):** Detects `.m3u8` and `.mp4` streams playing in your active browser tab (with `Referer` / `Origin` / `User-Agent` headers) and casts them to any supported TV in one click.
+  - **VLC Media Player Extension (`vlc-extension/`):** Self-contained Lua extension (`universal_lan_caster.lua`) that casts whatever local video file or network stream is currently playing in VLC directly to Roku, Chromecast, Apple TV, or Fire TV (with device discovery, subtitle/HLS remux toggles, queue support, auto-pause, and playback remote controls) — installable in one click from the web UI.
+  - **Mobile Apps (PWA, Native Android & Native iOS):** Install instantly to your phone's home screen as a PWA, or download the native Kotlin/Jetpack Compose (`android-app/`) and Swift/SwiftUI (`ios-app/`) projects straight from the **Companion Plugins, Extensions & Apps** card at the bottom of the web UI.
 
 ---
 
@@ -73,7 +75,7 @@ Universal-LAN-Stream-Caster/
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
 ├── .github/workflows/    # GitHub Actions CI (Python 3.11 & 3.12 + Lua + OpenSSL tests)
-├── tests/                # Automated security, core module, HTTPS & extension unit tests (56 tests)
+├── tests/                # Automated security, core module, HTTPS & extension unit tests (57 tests)
 ├── CONTRIBUTING.md       # Contributor setup, testing & PR guidelines
 ├── LICENSE               # MIT License
 └── README.md
@@ -114,11 +116,19 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 ```
 
 ### Mobile Apps (Android & iPhone)
-- **Instant Install (PWA — No App Store or Build Needed):** Start the server with `./start.sh --allow-lan-ui` (or `--allow-lan-ui --https`), open the Phone Remote URL on your phone, and tap:
-  - **iPhone (Safari):** **Share → Add to Home Screen**
-  - **Android (Chrome):** **Menu (⋮) → Add to Home screen / Install app**
-- **Native Android App (`android-app/`):** Full Kotlin + Jetpack Compose Android Studio project (`android-app/README.md`) with PIN auth, LAN TLS support, device discovery, Quick Cast, and native remote controls.
-- **Native iPhone / iOS App (`ios-app/`):** Full Swift + SwiftUI Xcode / SwiftPM project (`ios-app/README.md`) with `NSAllowsLocalNetworking`, PIN auth, LAN TLS support, device discovery, Quick Cast, and native remote controls.
+
+> **Important — Do NOT use `localhost` on your phone:** `localhost` always points to the device itself. To connect from Android or iPhone, both devices must be on the **same Wi-Fi network**, the server must be started with `--allow-lan-ui` (e.g. `./start.sh --allow-lan-ui` or `./start.sh --allow-lan-ui --https`), and you must open your computer's **LAN IP URL** (shown in the terminal on startup, in the **Phone Remote** tab, and in the **+ Android App** / **+ iPhone / iOS App** modals at the bottom of the web UI).
+
+- **Instant Install (PWA — No App Store or Build Needed):**
+  1. Start the server with `./start.sh --allow-lan-ui` (or add `--https` for encrypted TLS on port `8443`).
+  2. Open the **Phone Remote** tab (or click **+ Android App** / **+ iPhone / iOS App** in the **Companion Plugins, Extensions & Apps** card at the bottom of the web UI) to scan the **QR code** or copy the LAN URL (e.g. `http://192.168.x.x:8088` or `https://192.168.x.x:8443`).
+  3. *(If using `--https`)* Tap **Advanced → Proceed** (Chrome) or **Show Details → Visit this website** (Safari) once to accept the local self-signed certificate.
+  4. Enter the **4-digit PIN** shown in the terminal and in the **Phone Remote** tab.
+  5. Install to your home screen:
+     - **Android (Chrome):** **Menu (⋮) → Install app** or **Add to Home screen**
+     - **iPhone (Safari):** **Share → Add to Home Screen**
+- **Native Android App (`android-app/`):** Full Kotlin + Jetpack Compose Android Studio project (`android-app/README.md`) with PIN auth, RFC 1918 LAN TLS support, device discovery, Quick Cast, and native remote controls. Click **+ Android App** in the web UI to download `universal-lan-caster-android-app.zip` or open `android-app/` directly in Android Studio.
+- **Native iPhone / iOS App (`ios-app/`):** Full Swift + SwiftUI Xcode / SwiftPM project (`ios-app/README.md`) with `NSAllowsLocalNetworking`, PIN auth, RFC 1918 LAN TLS support, device discovery, Quick Cast, and native remote controls. Click **+ iPhone / iOS App** in the web UI to download `universal-lan-caster-ios-app.zip` or open `ios-app/` directly in Xcode.
 
 ### Optional: Install the Companion Browser Extension
 
@@ -140,7 +150,7 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 ### Optional: Install the VLC Media Player Extension
 Cast the currently playing local video or network stream directly from VLC:
 
-- **One-click in the Web UI (Recommended):** Click **+ Add VLC Plugin** in the **Companion Plugins, Extensions & Apps** card at the bottom of the Universal LAN Stream Caster web UI (`http://localhost:8088`) — it automatically installs `universal_lan_caster.lua` into your OS's VLC extensions directory (Linux, Steam Deck Flatpak VLC, macOS, or Windows).
+- **One-click in the Web UI (Recommended):** Click **+ Add VLC Plugin** in the **Companion Plugins, Extensions & Apps** card at the bottom of the Universal LAN Stream Caster web UI (`http://localhost:8088`) — it automatically installs `universal_lan_caster.lua` into your OS's VLC extensions directory (standard Linux, Steam Deck / Flatpak VLC at `~/.var/app/org.videolan.VLC/data/vlc/lua/extensions/`, macOS, or Windows).
 - **CLI installer (Linux / Steam Deck / macOS):**
   ```bash
   ./vlc-extension/install-vlc-extension.sh
@@ -193,6 +203,11 @@ python3 caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 1234] [
   - *ADB mode:* Enable **Settings → My Fire TV → Developer Options → ADB Debugging**, accept the authorization prompt on your TV, and install **VLC** or **Kodi**.
   - *DLNA mode:* Open a DLNA receiver app (such as **Kodi** with UPnP enabled or **AirScreen**) on your Fire TV Stick, then click **Scan Network**.
 - **Device not found during Scan Network:** Ensure both devices are on the same Wi-Fi/subnet (not a guest network with client isolation), or enter the IP manually.
+- **Phone cannot reach the Phone Remote URL:**
+  - Make sure you started the server with `--allow-lan-ui` and are opening your computer's **LAN IP** (e.g. `http://192.168.x.x:8088` or `https://192.168.x.x:8443`), **not** `localhost`.
+  - Confirm both devices are on the same Wi-Fi network (Guest Wi-Fi / AP Client Isolation blocks device-to-device traffic).
+  - Allow inbound TCP port `8088` (and `8443` if using `--https`) in your computer's local firewall (`ufw`, `firewalld`, or Windows Defender Firewall).
+  - Forgot the 4-digit PIN? It is printed in the terminal when the server starts and displayed in the **Phone Remote** tab on your computer.
 - **Stream extracts fine but won't play:** Try enabling **Proxy stream through this computer** or **Remux through ffmpeg to local HLS**.
 - **DRM-protected services** (Netflix, Disney+, Hulu, Prime Video, etc.) are not supported by `yt-dlp` or screen capture and should be played using their official TV apps.
 
@@ -216,10 +231,10 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 
 ### Input, File, & Plugin Safety
 - **Target, SSDP/DLNA, & CLI validation:** Casting, remote control, and SSDP/DLNA discovery URLs are restricted to private/local IP addresses with a 512 KB cap on discovery XML responses; subprocess calls (`ffprobe`, `yt-dlp`, `streamlink`) pass `--` option terminators before URLs/filenames; URLs, `format_id`, JSON payloads, HTTP `Range` offsets (including suffix ranges & empty files), and forwarded media headers are validated and sanitized against CRLF/protocol/shell injection (`shlex.quote` for ADB, XML escaping for DLNA).
-- **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
+- **Path traversal, archive, & mobile TLS safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` and Android/iOS `.zip` packaging skips symlinks, hidden dotfiles, and build directories; native Android and iOS clients restrict self-signed TLS trust strictly to RFC 1918 private LAN and link-local IP ranges; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security, core module, HTTPS, and extension test suite (56 tests — also run automatically on every push and pull request via GitHub Actions CI):
+Run the automated security, core module, HTTPS, and extension test suite (57 tests — also run automatically on every push and pull request via GitHub Actions CI):
 ```bash
 python3 -m unittest discover -s tests -v
 ```
@@ -241,3 +256,9 @@ Licensed under the [MIT License](LICENSE).
 This software is provided **"as is"**, without warranty of any kind, express or implied, for personal and lawful use on your own local network.
 
 **The author and contributors are not responsible or liable for what you choose to play, stream, cast, or access using this software, nor for where any video or media stream is hosted.** This tool does not host, provide, index, or endorse any media content or third-party websites. You are solely responsible for ensuring that your use of this software complies with all applicable local, national, and international laws, copyright regulations, and the terms of service of any websites or platforms you access.
+
+---
+
+## Thank You
+
+Thank you for trying **Universal LAN Stream Caster**! Whether you're casting a quick video from your browser, browsing your local movie collection on a Steam Deck, or controlling your living room TV from your phone, I hope this app makes streaming on your home network simpler and more enjoyable. If you find it useful, feel free to star the repository, share feedback, or open a pull request — happy casting!

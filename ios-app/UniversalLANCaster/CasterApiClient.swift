@@ -9,7 +9,14 @@ public struct DiscoveredDevice: Identifiable, Decodable {
 private final class LanSelfSignedTLSDelegate: NSObject, URLSessionDelegate {
     private func isPrivateLanHost(_ host: String) -> Bool {
         if host == "localhost" || host == "127.0.0.1" || host == "::1" { return true }
-        return host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasPrefix("172.")
+        if host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasPrefix("169.254.") { return true }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count == 4, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
     }
 
     func urlSession(
