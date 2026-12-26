@@ -1,8 +1,8 @@
 # Universal LAN Stream Caster
 
-**Version:** `2.2.0` | **Build:** `2026.12.25.5` | **License:** MIT
+**Version:** `2.3.0` | **Build:** `2026.12.25.6` | **License:** MIT
 
-A lightweight, self-hosted Python web application and companion Chrome/Chromium & Firefox browser extension for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
+A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
 ---
 
@@ -69,7 +69,7 @@ Universal-LAN-Stream-Caster/
 ## Requirements
 
 - **Python 3.10+**
-- **Python packages** (`requirements.txt`): `yt-dlp`, `streamlink`, `pychromecast`, `pyatv`
+- **Python packages** (`requirements.txt`): `yt-dlp`, `streamlink`, `pychromecast`, `pyatv`, `segno`
 - **`ffmpeg`** (recommended — required for live browser tab/screen casting, automatic MKV/WebM/AVI remuxing, and merging split video+audio streams)
 - **`adb`** (optional — for Fire TV Stick ADB over Wi-Fi mode; DLNA mode works without `adb`)
 - A **Roku, Chromecast / Google TV, Apple TV, or Fire TV Stick** on the same local Wi-Fi/LAN

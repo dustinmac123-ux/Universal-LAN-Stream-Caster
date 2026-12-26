@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Roku Stream Caster
-A local web interface to extract and cast video streams to a Roku device on your LAN.
+Universal LAN Stream Caster
+A local web interface to extract and cast video streams to Roku, Chromecast, Apple TV, and Fire TV devices on your LAN.
 
 Supported sources:
 - yt-dlp (1,000+ VOD sites)
@@ -47,8 +47,8 @@ from state_store import StateStore
 
 STATE_STORE = StateStore()
 
-APP_VERSION = "2.2.0"
-BUILD_NUMBER = "2026.12.25.5"
+APP_VERSION = "2.3.0"
+BUILD_NUMBER = "2026.12.25.6"
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
 
@@ -4061,7 +4061,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 parsed = urllib.parse.urlparse(url)
                 if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                     raise ValueError("Please enter a valid http:// or https:// M3U playlist URL.")
-                req = urllib.request.Request(url, headers={"User-Agent": "RokuCaster/2.0"})
+                req = urllib.request.Request(url, headers={"User-Agent": f"UniversalLANCaster/{APP_VERSION}"})
                 with urllib.request.urlopen(req, timeout=15) as resp:
                     content = resp.read(10_485_760).decode("utf-8", errors="ignore")
             if not content.strip():
@@ -4206,7 +4206,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Local web UI to extract and cast video streams to Roku."
+        description="Local web UI to extract and cast video streams to Roku, Chromecast, Apple TV, and Fire TV."
     )
     parser.add_argument(
         "--host",
