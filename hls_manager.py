@@ -92,6 +92,7 @@ def probe_media_codecs(input_path_or_url: str) -> tuple[str, str]:
                 "-v", "error",
                 "-show_entries", "stream=codec_type,codec_name",
                 "-of", "json",
+                "--",
                 input_path_or_url,
             ],
             capture_output=True,

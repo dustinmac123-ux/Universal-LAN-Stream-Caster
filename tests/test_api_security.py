@@ -8,9 +8,11 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -39,23 +41,37 @@ class ApiSecurityTests(unittest.TestCase):
         self._orig_state_store = roku_caster.STATE_STORE
         self._orig_allow_lan = roku_caster.ALLOW_LAN_UI
         self._orig_pin = roku_caster.LAN_PIN
+        self._orig_max_tokens = roku_caster.MAX_AUTH_TOKENS
         self._orig_auth_tokens = set(roku_caster.AUTH_TOKENS)
+        self._orig_auth_expiry = dict(getattr(roku_caster, "AUTH_TOKEN_EXPIRY", {}))
         self._orig_pin_failures = dict(roku_caster.PIN_FAILURES)
+        self._orig_local_files = dict(roku_caster.LOCAL_FILES)
+        self._orig_sub_files = dict(roku_caster.SUBTITLE_FILES)
 
         roku_caster.STATE_STORE = StateStore(Path(self._tmpdir.name) / "state.json")
         roku_caster.ALLOW_LAN_UI = False
         roku_caster.LAN_PIN = ""
         roku_caster.AUTH_TOKENS.clear()
+        if hasattr(roku_caster, "AUTH_TOKEN_EXPIRY"):
+            roku_caster.AUTH_TOKEN_EXPIRY.clear()
         roku_caster.PIN_FAILURES.clear()
 
     def tearDown(self) -> None:
         roku_caster.STATE_STORE = self._orig_state_store
         roku_caster.ALLOW_LAN_UI = self._orig_allow_lan
         roku_caster.LAN_PIN = self._orig_pin
+        roku_caster.MAX_AUTH_TOKENS = self._orig_max_tokens
         roku_caster.AUTH_TOKENS.clear()
         roku_caster.AUTH_TOKENS.update(self._orig_auth_tokens)
+        if hasattr(roku_caster, "AUTH_TOKEN_EXPIRY"):
+            roku_caster.AUTH_TOKEN_EXPIRY.clear()
+            roku_caster.AUTH_TOKEN_EXPIRY.update(self._orig_auth_expiry)
         roku_caster.PIN_FAILURES.clear()
         roku_caster.PIN_FAILURES.update(self._orig_pin_failures)
+        roku_caster.LOCAL_FILES.clear()
+        roku_caster.LOCAL_FILES.update(self._orig_local_files)
+        roku_caster.SUBTITLE_FILES.clear()
+        roku_caster.SUBTITLE_FILES.update(self._orig_sub_files)
         self._tmpdir.cleanup()
 
     def _request(
@@ -427,6 +443,136 @@ class ApiSecurityTests(unittest.TestCase):
         cookie = resp_headers.get("Set-Cookie") or ""
         self.assertIn("caster_auth=", cookie)
         self.assertIn("HttpOnly", cookie)
+
+    def test_auth_tokens_fifo_eviction_and_expiry(self) -> None:
+        roku_caster.ALLOW_LAN_UI = True
+        roku_caster.LAN_PIN = "1234"
+        roku_caster.MAX_AUTH_TOKENS = 2
+        host = f"192.168.1.50:{self.port}"
+        origin = f"http://{host}"
+
+        tokens: list[str] = []
+        for _ in range(3):
+            status, headers, _ = self._request(
+                "POST",
+                "/api/auth/pin",
+                body=json.dumps({"pin": "1234"}),
+                headers={
+                    "Host": host,
+                    "Origin": origin,
+                    "Content-Type": "application/json",
+                },
+            )
+            self.assertEqual(status, 200)
+            cookie = headers.get("Set-Cookie") or ""
+            tok = cookie.split("caster_auth=", 1)[1].split(";", 1)[0]
+            tokens.append(tok)
+
+        # Oldest token evicted; newer two remain valid
+        self.assertNotIn(tokens[0], roku_caster.AUTH_TOKENS)
+        self.assertIn(tokens[1], roku_caster.AUTH_TOKENS)
+        self.assertIn(tokens[2], roku_caster.AUTH_TOKENS)
+
+        # Expiring a token causes it to be rejected on next check
+        roku_caster.AUTH_TOKEN_EXPIRY[tokens[1]] = time.monotonic() - 1.0
+        with mock.patch.object(roku_caster.RokuCasterHandler, "_is_loopback_client", return_value=False):
+            status, _, _ = self._request(
+                "GET",
+                "/api/state",
+                headers={
+                    "Host": host,
+                    "Cookie": f"caster_auth={tokens[1]}",
+                },
+            )
+            self.assertEqual(status, 401)
+            self.assertNotIn(tokens[1], roku_caster.AUTH_TOKENS)
+
+    def test_pin_failures_bounded_and_locked(self) -> None:
+        self.assertTrue(hasattr(roku_caster, "AUTH_LOCK"))
+        self.assertTrue(hasattr(roku_caster, "MAX_PIN_FAILURE_ENTRIES"))
+
+        roku_caster.ALLOW_LAN_UI = True
+        roku_caster.LAN_PIN = "1234"
+        host = f"192.168.1.50:{self.port}"
+        origin = f"http://{host}"
+        cap = roku_caster.MAX_PIN_FAILURE_ENTRIES
+
+        for idx in range(cap):
+            roku_caster.PIN_FAILURES[f"10.0.{idx // 256}.{idx % 256}"] = (1, 0.0)
+
+        status, _, _ = self._request(
+            "POST",
+            "/api/auth/pin",
+            body=json.dumps({"pin": "0000"}),
+            headers={
+                "Host": host,
+                "Origin": origin,
+                "Content-Type": "application/json",
+            },
+        )
+        self.assertEqual(status, 401)
+        self.assertLessEqual(len(roku_caster.PIN_FAILURES), cap)
+        self.assertNotIn("10.0.0.0", roku_caster.PIN_FAILURES)
+        self.assertIn("127.0.0.1", roku_caster.PIN_FAILURES)
+
+    def test_local_stream_suffix_range_and_empty_file(self) -> None:
+        media_file = Path(self._tmpdir.name) / "sample.mp4"
+        media_file.write_bytes(b"0123456789")
+        token = roku_caster.register_local_file(media_file)
+
+        status, headers, body = self._request(
+            "GET",
+            f"/local/{token}/sample.mp4",
+            headers={"Range": "bytes=-4"},
+        )
+        self.assertEqual(status, 206)
+        self.assertEqual(body, b"6789")
+        self.assertEqual(headers.get("Content-Range"), "bytes 6-9/10")
+
+        empty_file = Path(self._tmpdir.name) / "empty.mp4"
+        empty_file.write_bytes(b"")
+        empty_token = roku_caster.register_local_file(empty_file)
+
+        status_200, headers_200, body_200 = self._request("GET", f"/local/{empty_token}/empty.mp4")
+        self.assertEqual(status_200, 200)
+        self.assertEqual(headers_200.get("Content-Length"), "0")
+        self.assertEqual(body_200, b"")
+
+        status_416, _, _ = self._request(
+            "GET",
+            f"/local/{empty_token}/empty.mp4",
+            headers={"Range": "bytes=0-0"},
+        )
+        self.assertEqual(status_416, 416)
+
+        status_416_suffix, _, _ = self._request(
+            "GET",
+            f"/local/{empty_token}/empty.mp4",
+            headers={"Range": "bytes=-4"},
+        )
+        self.assertEqual(status_416_suffix, 416)
+
+    def test_head_subtitle_supported(self) -> None:
+        sub_file = Path(self._tmpdir.name) / "movie.vtt"
+        sub_file.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello\n", encoding="utf-8")
+        token = roku_caster.register_subtitle_file(sub_file)
+
+        status, headers, body = self._request("HEAD", f"/sub/{token}/sub.vtt")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertGreater(int(headers.get("Content-Length", "0")), 0)
+
+    def test_capture_chunk_malformed_content_length_returns_400(self) -> None:
+        status, _, body = self._request(
+            "POST",
+            "/api/capture/chunk?job_id=abc",
+            headers={
+                "Content-Type": "application/octet-stream",
+                "Content-Length": "not-a-number",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn(b"Content-Length", body)
 
 
 if __name__ == "__main__":

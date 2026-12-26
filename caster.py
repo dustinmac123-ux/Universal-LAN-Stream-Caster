@@ -79,9 +79,13 @@ LOCAL_FILES: dict[str, Path] = {}
 SUBTITLE_FILES: dict[str, bytes] = {}
 REGISTRY_LOCK = threading.Lock()
 MAX_REGISTRY_ITEMS = 30
+AUTH_LOCK = threading.Lock()
 AUTH_TOKENS: set[str] = set()
+AUTH_TOKEN_EXPIRY: dict[str, float] = {}  # token -> monotonic expiry timestamp
+AUTH_TOKEN_TTL_SECONDS = 86400.0
 MAX_AUTH_TOKENS = 50
 PIN_FAILURES: dict[str, tuple[int, float]] = {}  # client_ip -> (fail_count, locked_until)
+MAX_PIN_FAILURE_ENTRIES = 256
 PIN_MAX_ATTEMPTS = 5
 PIN_LOCKOUT_SECONDS = 60.0
 LAN_PIN: str | None = None
@@ -428,11 +432,12 @@ def detect_video_format(stream_url: str, ext: str = "", protocol: str = "") -> s
 # ---------------------------------------------------------------------------
 
 def query_roku_device_info(ip: str, timeout: float = 2.0) -> dict[str, str]:
+    ip = backends.validate_lan_ip(ip, "Roku IP")
     info = {"ip": ip, "name": f"Roku ({ip})", "model": ""}
     url = f"http://{ip}:{ROKU_ECP_PORT}/query/device-info"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
-            xml_data = resp.read()
+            xml_data = resp.read(backends.MAX_DISCOVERY_XML_BYTES)
         root = ET.fromstring(xml_data)
         user_name = (root.findtext("user-device-name") or "").strip()
         friendly_name = (root.findtext("friendly-device-name") or "").strip()
@@ -472,10 +477,12 @@ def discover_rokus(timeout: float = 2.5) -> list[dict[str, str]]:
                 continue
             text = data.decode("utf-8", errors="ignore")
             loc_match = re.search(r"(?im)^LOCATION:\s*http://([^:/\r\n]+)", text)
-            if loc_match:
-                found_ips.add(loc_match.group(1).strip())
-            elif addr and addr[0]:
-                found_ips.add(addr[0])
+            candidate_ip = loc_match.group(1).strip() if loc_match else (addr[0] if addr and addr[0] else "")
+            if candidate_ip:
+                try:
+                    found_ips.add(backends.validate_lan_ip(candidate_ip, "Roku IP"))
+                except ValueError:
+                    pass
     except OSError:
         pass
     finally:
@@ -640,6 +647,7 @@ def _extract_ytdlp_cli(page_url: str, format_selector: str) -> dict[str, Any]:
             "--no-playlist",
             "--no-warnings",
             "-f", format_selector,
+            "--",
             page_url,
         ],
         capture_output=True,
@@ -740,7 +748,7 @@ def extract_with_streamlink(page_url: str) -> dict[str, Any]:
         if not sl_bin:
             raise RuntimeError("Streamlink is not installed. Run `pip install streamlink`.")
         proc = subprocess.run(
-            [sl_bin, "--stream-url", page_url, "best"],
+            [sl_bin, "--stream-url", "--", page_url, "best"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -1228,7 +1236,18 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         except Exception:
             return False
         morsel = jar.get("caster_auth")
-        return bool(morsel and morsel.value in AUTH_TOKENS)
+        if not morsel or not morsel.value:
+            return False
+        token = morsel.value
+        with AUTH_LOCK:
+            if token not in AUTH_TOKENS:
+                return False
+            exp = AUTH_TOKEN_EXPIRY.get(token)
+            if exp is not None and exp <= time.monotonic():
+                AUTH_TOKEN_EXPIRY.pop(token, None)
+                AUTH_TOKENS.discard(token)
+                return False
+            return True
 
     def _is_control_client_allowed(self) -> bool:
         if self._is_loopback_client():
@@ -1541,6 +1560,10 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             if len(parts) == 2:
                 self._handle_hls_file(parts[0], parts[1], head_only=True)
                 return
+        if parsed.path.startswith("/sub/"):
+            token = parsed.path[len("/sub/") :].split("/")[0]
+            self._handle_subtitle_file(token, head_only=True)
+            return
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
@@ -1557,7 +1580,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 return
             client_ip = (self.client_address[0] or "unknown").strip()
             now = time.monotonic()
-            fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
+            with AUTH_LOCK:
+                fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
             if locked_until > now:
                 wait_s = int(locked_until - now) + 1
                 self._send_json(429, {"error": f"Too many failed PIN attempts. Try again in {wait_s}s."})
@@ -1569,19 +1593,55 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 return
             entered = str(body.get("pin", "")).strip()
             if LAN_PIN and not secrets.compare_digest(entered, LAN_PIN):
-                fails += 1
-                if fails >= PIN_MAX_ATTEMPTS:
-                    PIN_FAILURES[client_ip] = (0, now + PIN_LOCKOUT_SECONDS)
+                already_locked_wait: int | None = None
+                locked = False
+                with AUTH_LOCK:
+                    now = time.monotonic()
+                    fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
+                    if locked_until > now:
+                        already_locked_wait = int(locked_until - now) + 1
+                    else:
+                        if client_ip not in PIN_FAILURES and len(PIN_FAILURES) >= MAX_PIN_FAILURE_ENTRIES:
+                            stale = [ip for ip, (_, lu) in PIN_FAILURES.items() if lu and lu <= now]
+                            for ip in stale:
+                                PIN_FAILURES.pop(ip, None)
+                            if len(PIN_FAILURES) >= MAX_PIN_FAILURE_ENTRIES:
+                                PIN_FAILURES.pop(next(iter(PIN_FAILURES)), None)
+                        fails += 1
+                        if fails >= PIN_MAX_ATTEMPTS:
+                            PIN_FAILURES[client_ip] = (0, now + PIN_LOCKOUT_SECONDS)
+                            locked = True
+                        else:
+                            PIN_FAILURES[client_ip] = (fails, 0.0)
+                if already_locked_wait is not None:
+                    self._send_json(
+                        429,
+                        {"error": f"Too many failed PIN attempts. Try again in {already_locked_wait}s."},
+                    )
+                elif locked:
                     self._send_json(429, {"error": f"Too many failed attempts. Locked for {int(PIN_LOCKOUT_SECONDS)}s."})
                 else:
-                    PIN_FAILURES[client_ip] = (fails, 0.0)
                     self._send_json(401, {"error": "Incorrect PIN."})
                 return
-            PIN_FAILURES.pop(client_ip, None)
-            if len(AUTH_TOKENS) >= MAX_AUTH_TOKENS:
-                AUTH_TOKENS.clear()
-            token = secrets.token_urlsafe(24)
-            AUTH_TOKENS.add(token)
+            with AUTH_LOCK:
+                PIN_FAILURES.pop(client_ip, None)
+                now = time.monotonic()
+                expired = [t for t, exp in AUTH_TOKEN_EXPIRY.items() if exp <= now]
+                for t in expired:
+                    AUTH_TOKEN_EXPIRY.pop(t, None)
+                    AUTH_TOKENS.discard(t)
+                for t in list(AUTH_TOKEN_EXPIRY):
+                    if t not in AUTH_TOKENS:
+                        AUTH_TOKEN_EXPIRY.pop(t, None)
+                while len(AUTH_TOKENS) >= MAX_AUTH_TOKENS and AUTH_TOKEN_EXPIRY:
+                    oldest = next(iter(AUTH_TOKEN_EXPIRY))
+                    AUTH_TOKEN_EXPIRY.pop(oldest, None)
+                    AUTH_TOKENS.discard(oldest)
+                if len(AUTH_TOKENS) >= MAX_AUTH_TOKENS:
+                    AUTH_TOKENS.pop()
+                token = secrets.token_urlsafe(24)
+                AUTH_TOKENS.add(token)
+                AUTH_TOKEN_EXPIRY[token] = now + AUTH_TOKEN_TTL_SECONDS
             payload = json.dumps({"ok": True}).encode("utf-8")
             self.send_response(200)
             self._send_cors_headers()
@@ -1602,7 +1662,11 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/capture/chunk":
             qs = urllib.parse.parse_qs(parsed.query)
             job_id = (qs.get("job_id") or [""])[0].strip()
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                self._send_json(400, {"error": "Invalid Content-Length header."})
+                return
             if length <= 0 or length > 20_971_520:
                 self._send_json(400, {"error": "Invalid chunk size."})
                 return
@@ -2096,13 +2160,25 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         status = 200
 
         if range_hdr and range_hdr.startswith("bytes="):
+            if file_size == 0:
+                self.send_error(416, "Requested Range Not Satisfiable")
+                return
             spec = range_hdr[len("bytes=") :].split(",")[0].strip()
             parts = spec.split("-", 1)
             try:
-                if parts[0]:
-                    start = int(parts[0])
-                if len(parts) > 1 and parts[1]:
-                    end = min(int(parts[1]), file_size - 1)
+                if len(parts) == 2 and not parts[0] and parts[1]:
+                    # Suffix byte range: bytes=-N (last N bytes)
+                    suffix_len = int(parts[1])
+                    if suffix_len <= 0:
+                        self.send_error(416, "Requested Range Not Satisfiable")
+                        return
+                    start = max(0, file_size - suffix_len)
+                    end = file_size - 1
+                else:
+                    if parts[0]:
+                        start = int(parts[0])
+                    if len(parts) > 1 and parts[1]:
+                        end = min(int(parts[1]), file_size - 1)
                 if start < 0 or start >= file_size or start > end:
                     self.send_error(416, "Requested Range Not Satisfiable")
                     return
@@ -2110,7 +2186,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             except ValueError:
                 pass
 
-        length = end - start + 1
+        length = 0 if file_size == 0 else (end - start + 1)
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")

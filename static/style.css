@@ -178,6 +178,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 .hint { font-size: 0.79rem; color: var(--muted); line-height: 1.45; }
 .btn-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .pin-overlay {
   position: fixed; inset: 0; background: rgba(10,12,18,0.92);
   display: none; align-items: center; justify-content: center; z-index: 999; padding: 16px;

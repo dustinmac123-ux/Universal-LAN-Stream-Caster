@@ -4,7 +4,7 @@
 
 **Release:** `Public Beta` | **Version:** `2.5.0-beta.1` | **Build:** `2026.12.25.10` | **License:** MIT
 
-> **Public Beta Notice:** Welcome to the first public beta of Universal LAN Stream Caster! Core casting, all four physical device remotes, browser/VLC extensions, and API security hardening are feature-complete and verified by 45 automated tests. Please open an issue on GitHub for bug reports or device quirks (and report any security issues privately).
+> **Public Beta Notice:** Welcome to the first public beta of Universal LAN Stream Caster! Core casting, all four physical device remotes, browser/VLC extensions, and API security hardening are feature-complete and verified by 56 automated tests. Please open an issue on GitHub for bug reports or device quirks (and report any security issues privately).
 
 A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
@@ -75,7 +75,7 @@ Universal-LAN-Stream-Caster/
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
 ├── .github/workflows/    # GitHub Actions CI (Python 3.11 & 3.12 + Lua + OpenSSL tests)
-├── tests/                # Automated security, core module, HTTPS & extension unit tests (46 tests)
+├── tests/                # Automated security, core module, HTTPS & extension unit tests (56 tests)
 ├── LICENSE               # MIT License
 └── README.md
 ```
@@ -220,7 +220,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security, core module, HTTPS, and extension test suite (45 tests — also run automatically on every push and pull request via GitHub Actions CI):
+Run the automated security, core module, HTTPS, and extension test suite (56 tests — also run automatically on every push and pull request via GitHub Actions CI):
 ```bash
 python3 -m unittest discover -s tests -v
 ```
