@@ -41,6 +41,8 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
   - Start with `--allow-lan-ui` (auto-generates a 4-digit PIN, or set your own with `--pin 1234`) and scan the **QR code** in the **Phone Remote** tab to control casting from your phone on the couch.
 - **Companion Browser Extensions (`extension/` for Chrome/Chromium & `extension-firefox/` for Firefox):**
   - Detects `.m3u8` and `.mp4` streams playing in your active browser tab (along with `Referer` / `Origin` / `User-Agent` headers) and casts them to your chosen device (Roku, Chromecast, Apple TV, or Fire TV) in one click.
+- **VLC Media Player Extension (`vlc-extension/`):**
+  - Self-contained Lua extension (`universal_lan_caster.lua`) that casts whatever local video file or network stream is currently playing in VLC directly to Roku, Chromecast, Apple TV, or Fire TV (with device discovery, subtitle/HLS remux toggles, queue support, auto-pause, and playback remote controls).
 
 ---
 
@@ -56,6 +58,7 @@ roku-caster/
 ├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv, segno)
 ├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
+├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
 ├── tests/                # Automated security & API unit tests
 ├── LICENSE               # MIT License
 └── README.md
@@ -108,6 +111,16 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 3. Click the puzzle/extensions icon in Firefox's toolbar, pin **Universal LAN Stream Caster**, and grant site access when prompted.
 4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the toolbar icon, pick your target device, and click **Cast**.
    *(Note: Temporary add-ons in standard Firefox stay loaded until you close Firefox. For permanent unsigned installation, use Firefox Developer Edition / Nightly with `xpinstall.signatures.required` set to `false` in `about:config`, or sign it via Mozilla AMO as self-distributed.)*
+
+### Optional: Install the VLC Media Player Extension
+Cast the currently playing local video or network stream directly from VLC:
+
+- **Linux / Steam Deck (native & Flatpak VLC) / macOS:**
+  ```bash
+  ./vlc-extension/install-vlc-extension.sh
+  ```
+- **Windows:** Copy `vlc-extension/universal_lan_caster.lua` into `%APPDATA%\vlc\lua\extensions\`.
+- **Usage:** Restart VLC, make sure `roku_caster.py` is running, then open **View → Universal LAN Stream Caster**, click **Scan Network** (or enter your device IP), and click **Cast Current Video**.
 
 ### Optional: Enable Playwright Browser Sniffer
 ```bash
