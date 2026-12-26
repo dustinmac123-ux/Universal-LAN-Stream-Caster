@@ -1,10 +1,15 @@
-# Roku Stream Caster
+# Universal LAN Stream Caster (Roku, Chromecast, Apple TV & Fire TV)
 
-A lightweight, self-hosted Python web application and companion Chrome/Chromium extension for casting web videos, live streams, browser tabs, local media files, and IPTV playlists to a Roku device on your local network using Roku's External Control Protocol (ECP).
+A lightweight, self-hosted Python web application and companion Chrome/Chromium extension for casting web videos, live streams, browser tabs, local media files, and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
 ## Overview
 
-Roku Stream Caster runs locally on your computer (Linux, Steam Deck, macOS, or Windows) with **zero web-framework dependencies** — the HTTP server is built entirely on Python's standard library. It discovers Roku devices on your Wi-Fi/LAN via SSDP and casts media via Roku's built-in **Play On Roku** receiver (`15985`) or official Roku channels (`837` YouTube, `13842` Vimeo, `41468` Tubi).
+The web UI separates target devices into four tabs (**Roku**, **Chromecast**, **Apple TV**, **Fire TV Stick**), each with its own network scanner, saved IP, and remote playback controls, while sharing all media sources:
+
+- **Roku**: SSDP discovery (`roku:ecp`), Play On Roku (`15985`), and native channel deep-linking (YouTube `837`, Vimeo `13842`, Tubi `41468`).
+- **Chromecast / Google TV**: mDNS discovery + Default Media Receiver via `pychromecast`.
+- **Apple TV (AirPlay)**: mDNS discovery + AirPlay URL streaming via `pyatv`.
+- **Fire TV Stick**: Supports both **ADB over Wi-Fi** (launches streams in VLC/Kodi) and **UPnP/DLNA MediaRenderer** (Kodi, AirScreen, Smart TVs).
 
 ### Features
 - **Web URL & Live Stream Extraction**
@@ -29,9 +34,10 @@ Roku Stream Caster runs locally on your computer (Linux, Steam Deck, macOS, or W
 ## Requirements
 
 - **Python 3.10+**
-- **`yt-dlp`** and **`streamlink`** (installed via `requirements.txt`)
+- **`yt-dlp`**, **`streamlink`**, **`pychromecast`**, and **`pyatv`** (installed via `requirements.txt`)
 - **`ffmpeg`** (recommended — required for live tab/screen casting, automatic MKV/WebM/AVI remuxing, and merging split video+audio streams)
-- A **Roku device** on the same local network as the computer running this script
+- **`adb`** (optional — for Fire TV Stick ADB mode; DLNA mode works without `adb`)
+- A **Roku, Chromecast, Apple TV, or Fire TV Stick** on the same local network
 
 ---
 
@@ -81,12 +87,17 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui]
 
 ---
 
-## Roku Setup & Troubleshooting
+## Device Setup & Troubleshooting
 
-- **HTTP 403 error when casting:** On your Roku, go to **Settings → System → Advanced system settings → Control by mobile apps** and set it to **Enabled** or **Permissive**.
-- **Roku not found during Scan Network:** Ensure both devices are on the same Wi-Fi/subnet (not a guest network with client isolation), or enter the Roku IP manually.
-- **Stream extracts fine but won't play on Roku:** Try enabling **Proxy stream through this computer** or **Remux through ffmpeg to local HLS**.
-- **DRM-protected services** (Netflix, Disney+, Hulu, Prime Video, etc.) are not supported by `yt-dlp` or screen capture and should be played using their official Roku channels.
+- **Roku (HTTP 403 error):** Go to **Settings → System → Advanced system settings → Control by mobile apps** and set it to **Enabled** or **Permissive**.
+- **Chromecast / Google TV:** Uses standard Cast port `8009` on your local Wi-Fi.
+- **Apple TV (AirPlay):** Go to **Settings → AirPlay and HomeKit → Allow Access** and set it to **Anyone on the Same Network** for passwordless AirPlay casting.
+- **Fire TV Stick:**
+  - *ADB mode:* Enable **Settings → My Fire TV → Developer Options → ADB Debugging**, accept the authorization prompt on your TV, and install **VLC** or **Kodi**.
+  - *DLNA mode:* Open a DLNA receiver app (like **Kodi** with UPnP enabled or **AirScreen**) on your Fire TV Stick, then click **Scan Network**.
+- **Device not found during Scan Network:** Ensure both devices are on the same Wi-Fi/subnet (not a guest network with client isolation), or enter the device IP manually.
+- **Stream extracts fine but won't play:** Try enabling **Proxy stream through this computer** or **Remux through ffmpeg to local HLS**.
+- **DRM-protected services** (Netflix, Disney+, Hulu, Prime Video, etc.) are not supported by `yt-dlp` or screen capture and should be played using their official TV apps.
 
 ---
 

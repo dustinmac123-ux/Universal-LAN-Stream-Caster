@@ -39,6 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import device_backends as backends
+
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
 
@@ -129,12 +131,14 @@ def get_capabilities() -> dict[str, bool]:
     except ImportError:
         pass
 
-    return {
+    caps = {
         "yt_dlp": has_ytdlp,
         "streamlink": has_streamlink,
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "playwright": has_playwright,
     }
+    caps.update(backends.get_device_capabilities())
+    return caps
 
 
 SAFE_MEDIA_HEADERS = {"referer", "origin", "user-agent", "accept", "accept-language"}
@@ -1209,25 +1213,43 @@ HTML_PAGE = """<!DOCTYPE html>
 <body>
   <div class="container">
     <div>
-      <h1>Roku Stream Caster</h1>
-      <p class="subtitle">Cast web videos, live streams, local files, and IPTV playlists to your Roku.</p>
+      <h1>Universal LAN Stream Caster</h1>
+      <p class="subtitle">Cast web videos, live streams, browser tabs, local files, and IPTV playlists to Roku, Chromecast, Apple TV, or Fire TV Stick.</p>
       <div id="capBadges" class="badges"></div>
     </div>
 
     <div class="card">
+      <div class="tabs" id="deviceTabs">
+        <button class="tab-btn active" type="button" data-device="roku">Roku</button>
+        <button class="tab-btn" type="button" data-device="chromecast">Chromecast</button>
+        <button class="tab-btn" type="button" data-device="appletv">Apple TV</button>
+        <button class="tab-btn" type="button" data-device="firetv">Fire TV Stick</button>
+      </div>
+
       <div class="row">
         <div class="grow">
-          <label for="rokuSelect">Discovered Roku Devices</label>
+          <label id="deviceSelectLabel" for="rokuSelect">Discovered Roku Devices</label>
           <select id="rokuSelect">
             <option value="">Click "Scan Network" or enter IP manually</option>
           </select>
         </div>
         <button id="scanBtn" class="btn-secondary" type="button">Scan Network</button>
       </div>
-      <div>
-        <label for="rokuIp">Roku IP Address</label>
-        <input id="rokuIp" type="text" placeholder="e.g. 192.168.1.42" autocomplete="off" />
+
+      <div class="row">
+        <div class="grow">
+          <label id="deviceIpLabel" for="rokuIp">Roku IP Address</label>
+          <input id="rokuIp" type="text" placeholder="e.g. 192.168.1.42" autocomplete="off" />
+        </div>
+        <div id="firetvModeWrap" class="grow" style="display:none">
+          <label for="firetvMode">Fire TV Connection Mode</label>
+          <select id="firetvMode">
+            <option value="adb">ADB over Wi-Fi (opens in VLC / Kodi)</option>
+            <option value="dlna">DLNA / UPnP Receiver (Kodi / AirScreen)</option>
+          </select>
+        </div>
       </div>
+      <div id="deviceHint" class="hint"></div>
     </div>
 
     <div class="card">
@@ -1369,7 +1391,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <label style="margin:0">Roku Playback Controls</label>
+      <label id="remoteLabel" style="margin:0">Roku Playback Controls</label>
       <div class="remote-grid">
         <button class="btn-secondary" type="button" data-key="Rev">&#9194; Rewind</button>
         <button class="btn-secondary" type="button" data-key="Play">&#9199; Play / Pause</button>
@@ -1380,15 +1402,39 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn-secondary" type="button" data-key="VolumeMute">Mute</button>
         <button class="btn-secondary" type="button" data-key="VolumeUp">Vol +</button>
       </div>
-      <div class="hint">
-        Tip: If casting returns HTTP 403, enable <strong>Settings &rarr; System &rarr; Advanced system settings &rarr; Control by mobile apps</strong> on your Roku.
-      </div>
     </div>
   </div>
 
   <script>
     const rokuSelect = document.getElementById('rokuSelect');
     const rokuIpInput = document.getElementById('rokuIp');
+    const deviceSelectLabel = document.getElementById('deviceSelectLabel');
+    const deviceIpLabel = document.getElementById('deviceIpLabel');
+    const firetvModeWrap = document.getElementById('firetvModeWrap');
+    const firetvModeSelect = document.getElementById('firetvMode');
+    const deviceHint = document.getElementById('deviceHint');
+    const remoteLabel = document.getElementById('remoteLabel');
+
+    const DEVICE_META = {
+      roku: {
+        label: 'Roku',
+        hint: 'Tip: If Roku returns HTTP 403, enable Settings → System → Advanced system settings → Control by mobile apps → Enabled/Permissive.',
+      },
+      chromecast: {
+        label: 'Chromecast',
+        hint: 'Tip: Works with Chromecast, Google TV, and Android TV devices on your local network (port 8009).',
+      },
+      appletv: {
+        label: 'Apple TV',
+        hint: 'Tip: On Apple TV, set Settings → AirPlay and HomeKit → Allow Access → "Anyone on the Same Network" for passwordless casting.',
+      },
+      firetv: {
+        label: 'Fire TV Stick',
+        hint: 'Tip: For ADB mode, enable Developer Options → ADB Debugging on Fire TV and install VLC or Kodi. For DLNA mode, open Kodi or AirScreen first.',
+      },
+    };
+    let activeDevice = localStorage.getItem('caster_active_device') || 'roku';
+    if (!DEVICE_META[activeDevice]) activeDevice = 'roku';
     const videoUrlInput = document.getElementById('videoUrl');
     const extractorModeSelect = document.getElementById('extractorMode');
     const qualityModeSelect = document.getElementById('qualityMode');
@@ -1434,14 +1480,52 @@ HTML_PAGE = """<!DOCTYPE html>
     const m3uList = document.getElementById('m3uList');
     let m3uChannels = [];
 
-    // Restore last Roku IP
-    const savedIp = localStorage.getItem('roku_caster_ip');
-    if (savedIp) rokuIpInput.value = savedIp;
-    rokuIpInput.addEventListener('change', () => localStorage.setItem('roku_caster_ip', rokuIpInput.value.trim()));
+    function getTargetPayload() {
+      return {
+        device_type: activeDevice,
+        target_ip: rokuIpInput.value.trim(),
+        roku_ip: rokuIpInput.value.trim(),
+        firetv_mode: firetvModeSelect.value,
+      };
+    }
+
+    function applyDeviceTab(device, doScan = false) {
+      activeDevice = device;
+      localStorage.setItem('caster_active_device', device);
+      const meta = DEVICE_META[device];
+
+      document.querySelectorAll('#deviceTabs [data-device]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.device === device);
+      });
+      deviceSelectLabel.textContent = `Discovered ${meta.label} Devices`;
+      deviceIpLabel.textContent = `${meta.label} IP Address`;
+      castBtn.textContent = `Extract & Cast to ${meta.label}`;
+      remoteLabel.textContent = `${meta.label} Playback Controls`;
+      deviceHint.textContent = meta.hint;
+      firetvModeWrap.style.display = device === 'firetv' ? 'block' : 'none';
+      nativeAppCheckbox.closest('label').style.display = device === 'roku' ? 'flex' : 'none';
+
+      const saved = localStorage.getItem('caster_ip_' + device) || (device === 'roku' ? localStorage.getItem('roku_caster_ip') : '') || '';
+      rokuIpInput.value = saved;
+      rokuSelect.innerHTML = `<option value="">Click "Scan Network" or enter ${meta.label} IP manually</option>`;
+      if (doScan) scanRokus();
+    }
+
+    document.querySelectorAll('#deviceTabs [data-device]').forEach((btn) => {
+      btn.addEventListener('click', () => applyDeviceTab(btn.dataset.device, true));
+    });
+
+    rokuIpInput.addEventListener('change', () => {
+      localStorage.setItem('caster_ip_' + activeDevice, rokuIpInput.value.trim());
+    });
     rokuSelect.addEventListener('change', () => {
       if (rokuSelect.value) {
         rokuIpInput.value = rokuSelect.value;
-        localStorage.setItem('roku_caster_ip', rokuSelect.value);
+        localStorage.setItem('caster_ip_' + activeDevice, rokuSelect.value);
+        const opt = rokuSelect.options[rokuSelect.selectedIndex];
+        if (activeDevice === 'firetv' && opt && opt.dataset.mode) {
+          firetvModeSelect.value = opt.dataset.mode;
+        }
       }
     });
 
@@ -1451,10 +1535,10 @@ HTML_PAGE = """<!DOCTYPE html>
     extractorModeSelect.addEventListener('change', updateRefererVisibility);
     useProxyCheckbox.addEventListener('change', updateRefererVisibility);
 
-    // Tabs
-    document.querySelectorAll('.tab-btn').forEach((btn) => {
+    // Source Tabs
+    document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('.tab-btn[data-tab]').forEach((b) => b.classList.remove('active'));
         document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
         btn.classList.add('active');
         document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
@@ -1497,6 +1581,9 @@ HTML_PAGE = """<!DOCTYPE html>
           ['yt-dlp', caps.yt_dlp],
           ['Streamlink', caps.streamlink],
           ['ffmpeg', caps.ffmpeg],
+          ['Chromecast', caps.chromecast],
+          ['Apple TV', caps.appletv],
+          ['Fire TV ADB', caps.firetv_adb],
           ['Playwright (optional)', caps.playwright],
         ];
         capBadges.innerHTML = items.map(([label, ok]) =>
@@ -1506,29 +1593,34 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     async function scanRokus() {
+      const label = DEVICE_META[activeDevice].label;
       scanBtn.disabled = true;
       scanBtn.textContent = 'Scanning...';
-      setStatus('Scanning local network for Roku devices...', 'info');
+      setStatus(`Scanning local network for ${label} devices...`, 'info');
       try {
-        const res = await fetch('/api/discover');
+        const res = await fetch('/api/discover?device=' + encodeURIComponent(activeDevice));
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Discovery failed');
         rokuSelect.innerHTML = '';
         if (!data.devices.length) {
-          rokuSelect.innerHTML = '<option value="">No Roku devices found (enter IP manually)</option>';
-          setStatus('No Roku devices answered SSDP discovery. You can still enter the Roku IP manually.', 'info');
+          rokuSelect.innerHTML = `<option value="">No ${label} devices found (enter IP manually)</option>`;
+          setStatus(`No ${label} devices found automatically. You can still enter its IP manually.`, 'info');
         } else {
           for (const d of data.devices) {
             const opt = document.createElement('option');
             opt.value = d.ip;
+            if (d.mode) opt.dataset.mode = d.mode;
             opt.textContent = d.model ? `${d.name} (${d.model} - ${d.ip})` : `${d.name} (${d.ip})`;
             rokuSelect.appendChild(opt);
           }
           if (!rokuIpInput.value.trim()) {
             rokuIpInput.value = data.devices[0].ip;
-            localStorage.setItem('roku_caster_ip', data.devices[0].ip);
+            localStorage.setItem('caster_ip_' + activeDevice, data.devices[0].ip);
+            if (activeDevice === 'firetv' && data.devices[0].mode) {
+              firetvModeSelect.value = data.devices[0].mode;
+            }
           }
-          setStatus(`Found ${data.devices.length} Roku device(s).`, 'ok');
+          setStatus(`Found ${data.devices.length} ${label} device(s).`, 'ok');
         }
       } catch (err) {
         setStatus(err.message, 'err');
@@ -1540,24 +1632,25 @@ HTML_PAGE = """<!DOCTYPE html>
 
     async function runCast(doCast) {
       const url = videoUrlInput.value.trim();
-      const rokuIp = rokuIpInput.value.trim();
+      const target = getTargetPayload();
+      const label = DEVICE_META[activeDevice].label;
       if (!url) return setStatus('Please paste a website or video URL first.', 'err');
-      if (doCast && !rokuIp) return setStatus('Please scan for a Roku or enter its IP address.', 'err');
+      if (doCast && !target.target_ip) return setStatus(`Please scan for a ${label} or enter its IP address.`, 'err');
 
       castBtn.disabled = true;
       extractBtn.disabled = true;
-      setStatus(doCast ? 'Extracting stream and casting to Roku...' : 'Extracting stream...', 'info');
+      setStatus(doCast ? `Extracting stream and casting to ${label}...` : 'Extracting stream...', 'info');
 
       try {
         const res = await fetch(doCast ? '/api/cast' : '/api/extract', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            ...target,
             url,
-            roku_ip: rokuIp,
             extractor_mode: extractorModeSelect.value,
             quality_mode: qualityModeSelect.value,
-            native_app: nativeAppCheckbox.checked,
+            native_app: activeDevice === 'roku' && nativeAppCheckbox.checked,
             force_remux: forceRemuxCheckbox.checked,
             use_proxy: useProxyCheckbox.checked,
             referer: customRefererInput.value.trim(),
@@ -1568,8 +1661,8 @@ HTML_PAGE = """<!DOCTYPE html>
 
         showMediaInfo(data);
         if (doCast) {
-          localStorage.setItem('roku_caster_ip', rokuIp);
-          setStatus(`Casting "${data.title}" to Roku (${rokuIp})!`, 'ok');
+          localStorage.setItem('caster_ip_' + activeDevice, target.target_ip);
+          setStatus(`Casting "${data.title}" to ${label} (${target.target_ip})!`, 'ok');
         } else {
           setStatus(`Extracted stream for "${data.title}".`, 'ok');
         }
@@ -1646,23 +1739,24 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     async function castLocalFile(filePath, fileName) {
-      const rokuIp = rokuIpInput.value.trim();
-      if (!rokuIp) return setStatus('Please scan for a Roku or enter its IP address first.', 'err');
-      setStatus(`Preparing "${fileName}" for Roku...`, 'info');
+      const target = getTargetPayload();
+      const label = DEVICE_META[activeDevice].label;
+      if (!target.target_ip) return setStatus(`Please scan for a ${label} or enter its IP address first.`, 'err');
+      setStatus(`Preparing "${fileName}" for ${label}...`, 'info');
       try {
         const res = await fetch('/api/local/cast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            ...target,
             path: filePath,
-            roku_ip: rokuIp,
             force_remux: localForceRemux.checked,
           }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Failed to cast local file');
         showMediaInfo(data);
-        setStatus(`Casting "${data.title}" to Roku (${rokuIp})!`, 'ok');
+        setStatus(`Casting "${data.title}" to ${label} (${target.target_ip})!`, 'ok');
       } catch (err) {
         setStatus(err.message, 'err');
       }
@@ -1723,17 +1817,18 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     async function castM3uChannel(ch) {
-      const rokuIp = rokuIpInput.value.trim();
-      if (!rokuIp) return setStatus('Please scan for a Roku or enter its IP address first.', 'err');
-      setStatus(`Casting "${ch.name}" to Roku...`, 'info');
+      const target = getTargetPayload();
+      const label = DEVICE_META[activeDevice].label;
+      if (!target.target_ip) return setStatus(`Please scan for a ${label} or enter its IP address first.`, 'err');
+      setStatus(`Casting "${ch.name}" to ${label}...`, 'info');
       try {
         const res = await fetch('/api/cast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            ...target,
             url: ch.url,
             title_override: ch.name,
-            roku_ip: rokuIp,
             extractor_mode: 'direct',
             native_app: false,
             use_proxy: false,
@@ -1742,7 +1837,7 @@ HTML_PAGE = """<!DOCTYPE html>
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Cast failed');
         showMediaInfo(data);
-        setStatus(`Casting "${ch.name}" to Roku (${rokuIp})!`, 'ok');
+        setStatus(`Casting "${ch.name}" to ${label} (${target.target_ip})!`, 'ok');
       } catch (err) {
         setStatus(err.message, 'err');
       }
@@ -1750,8 +1845,9 @@ HTML_PAGE = """<!DOCTYPE html>
 
     // Live Tab / Screen Capture -> ffmpeg HLS -> Roku
     async function startLiveCapture() {
-      const rokuIp = rokuIpInput.value.trim();
-      if (!rokuIp) return setStatus('Please scan for a Roku or enter its IP address first.', 'err');
+      const target = getTargetPayload();
+      const label = DEVICE_META[activeDevice].label;
+      if (!target.target_ip) return setStatus(`Please scan for a ${label} or enter its IP address first.`, 'err');
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
         return setStatus('Your browser does not support screen/tab capture here. Open http://localhost:8088 in Chrome, Edge, or Firefox.', 'err');
       }
@@ -1778,7 +1874,7 @@ HTML_PAGE = """<!DOCTYPE html>
         const startRes = await fetch('/api/capture/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ roku_ip: rokuIp }),
+          body: JSON.stringify(target),
         });
         const startData = await startRes.json();
         if (!startRes.ok) throw new Error(startData.error || 'Could not start capture encoder');
@@ -1814,12 +1910,12 @@ HTML_PAGE = """<!DOCTYPE html>
               const castRes = await fetch('/api/capture/cast', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ roku_ip: rokuIp, job_id: jobId, hls_url: hlsUrl }),
+                body: JSON.stringify({ ...target, job_id: jobId, hls_url: hlsUrl }),
               });
               const castData = await castRes.json();
               if (!castRes.ok) throw new Error(castData.error || 'Failed to cast live stream');
               showMediaInfo(castData);
-              setStatus(`Live casting browser tab/screen to Roku (${rokuIp})!`, 'ok');
+              setStatus(`Live casting browser tab/screen to ${label} (${target.target_ip})!`, 'ok');
             }
           }).catch((err) => {
             setStatus(err.message, 'err');
@@ -1880,13 +1976,14 @@ HTML_PAGE = """<!DOCTYPE html>
 
     document.querySelectorAll('[data-key]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const rokuIp = rokuIpInput.value.trim();
-        if (!rokuIp) return setStatus('Enter or select a Roku IP first.', 'err');
+        const target = getTargetPayload();
+        const label = DEVICE_META[activeDevice].label;
+        if (!target.target_ip) return setStatus(`Enter or select a ${label} IP first.`, 'err');
         try {
           const res = await fetch('/api/keypress', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ roku_ip: rokuIp, key: btn.dataset.key }),
+            body: JSON.stringify({ ...target, key: btn.dataset.key }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Keypress failed');
@@ -1897,7 +1994,7 @@ HTML_PAGE = """<!DOCTYPE html>
     });
 
     loadCapabilities();
-    scanRokus();
+    applyDeviceTab(activeDevice, true);
   </script>
 </body>
 </html>
@@ -2006,7 +2103,12 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/discover":
-            self._send_json(200, {"devices": discover_rokus()})
+            qs = urllib.parse.parse_qs(parsed.query)
+            device_type = (qs.get("device") or ["roku"])[0].strip().lower()
+            try:
+                self._send_json(200, {"device": device_type, "devices": backends.discover_devices(device_type)})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path == "/api/local/list":
@@ -2065,11 +2167,11 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/capture/start":
-            roku_ip = str(body.get("roku_ip", "")).strip()
+            target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
             try:
-                roku_ip = validate_ip(roku_ip)
+                target_ip = validate_ip(target_ip)
                 job_id = HLS_MANAGER.start_live_capture()
-                local_ip = get_local_ip_for_target(roku_ip)
+                local_ip = get_local_ip_for_target(target_ip)
                 port = self.server.server_port  # type: ignore[attr-defined]
                 hls_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
                 self._send_json(200, {"job_id": job_id, "hls_url": hls_url})
@@ -2078,10 +2180,19 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/capture/cast":
-            roku_ip = str(body.get("roku_ip", "")).strip()
+            device_type = str(body.get("device_type", "roku")).strip().lower()
+            target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
+            firetv_mode = str(body.get("firetv_mode", "adb")).strip().lower()
             hls_url = str(body.get("hls_url", "")).strip()
             try:
-                cast_to_roku(roku_ip=roku_ip, stream_url=hls_url, title="Browser Tab Cast", video_format="hls")
+                backends.cast_media(
+                    device_type=device_type,
+                    target_ip=target_ip,
+                    stream_url=hls_url,
+                    title="Browser Tab Cast",
+                    video_format="hls",
+                    firetv_mode=firetv_mode,
+                )
                 self._send_json(
                     200,
                     {
@@ -2122,10 +2233,17 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/keypress":
-            roku_ip = str(body.get("roku_ip", "")).strip()
+            device_type = str(body.get("device_type", "roku")).strip().lower()
+            target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
+            firetv_mode = str(body.get("firetv_mode", "adb")).strip().lower()
             key = str(body.get("key", "")).strip()
             try:
-                send_roku_keypress(roku_ip, key)
+                backends.send_remote_command(
+                    device_type=device_type,
+                    target_ip=target_ip,
+                    key=key,
+                    firetv_mode=firetv_mode,
+                )
                 self._send_json(200, {"ok": True})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -2135,7 +2253,9 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
     def _handle_extract_or_cast(self, body: dict[str, Any], do_cast: bool) -> None:
         page_url = str(body.get("url", "")).strip()
-        roku_ip = str(body.get("roku_ip", "")).strip()
+        device_type = str(body.get("device_type", "roku")).strip().lower()
+        target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
+        firetv_mode = str(body.get("firetv_mode", "adb")).strip().lower()
         extractor_mode = str(body.get("extractor_mode", "auto")).strip()
         quality_mode = str(body.get("quality_mode", "auto")).strip()
         native_app = bool(body.get("native_app", True))
@@ -2146,11 +2266,11 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         title_override = str(body.get("title_override", "")).strip()
 
         try:
-            # Native Roku app deep-link (YouTube, Vimeo, Tubi)
-            if native_app and extractor_mode != "direct" and do_cast:
-                native_info = detect_native_roku_app(page_url)
+            # Native Roku app deep-link (YouTube, Vimeo, Tubi) when targeting Roku
+            if device_type == "roku" and native_app and extractor_mode != "direct" and do_cast:
+                native_info = backends.detect_native_roku_app(page_url)
                 if native_info:
-                    launch_native_roku_app(roku_ip=roku_ip, app_info=native_info)
+                    backends.launch_native_roku_app(roku_ip=target_ip, app_info=native_info)
                     self._send_json(
                         200,
                         {
@@ -2182,33 +2302,35 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
             needs_split_remux = bool(info.get("audio_url"))
             if do_cast and (force_remux or needs_split_remux):
-                roku_ip = validate_ip(roku_ip)
+                target_ip = validate_ip(target_ip)
                 job_id = HLS_MANAGER.start_job(
                     video_input=info["stream_url"],
                     audio_input=info.get("audio_url"),
                     headers=info.get("http_headers"),
                     is_local=False,
                 )
-                local_ip = get_local_ip_for_target(roku_ip)
+                local_ip = get_local_ip_for_target(target_ip)
                 port = self.server.server_port  # type: ignore[attr-defined]
                 cast_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
                 video_format = "hls"
                 remuxed = True
             elif do_cast and use_proxy:
-                roku_ip = validate_ip(roku_ip)
+                target_ip = validate_ip(target_ip)
                 stream_id = register_proxy_stream(info)
-                local_ip = get_local_ip_for_target(roku_ip)
+                local_ip = get_local_ip_for_target(target_ip)
                 port = self.server.server_port  # type: ignore[attr-defined]
                 ext = "m3u8" if video_format == "hls" else (info["ext"] or "mp4")
                 cast_url = f"http://{local_ip}:{port}/proxy/{stream_id}/stream.{ext}"
                 proxied = True
 
             if do_cast:
-                cast_to_roku(
-                    roku_ip=roku_ip,
+                backends.cast_media(
+                    device_type=device_type,
+                    target_ip=target_ip,
                     stream_url=cast_url,
                     title=info["title"],
                     video_format=video_format,
+                    firetv_mode=firetv_mode,
                 )
 
             self._send_json(
@@ -2230,16 +2352,18 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
     def _handle_local_cast(self, body: dict[str, Any]) -> None:
         file_str = str(body.get("path", "")).strip()
-        roku_ip = str(body.get("roku_ip", "")).strip()
+        device_type = str(body.get("device_type", "roku")).strip().lower()
+        target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
+        firetv_mode = str(body.get("firetv_mode", "adb")).strip().lower()
         force_remux = bool(body.get("force_remux", False))
 
         try:
-            roku_ip = validate_ip(roku_ip)
+            target_ip = validate_ip(target_ip)
             path = Path(file_str).expanduser().resolve()
             if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
                 raise ValueError("Selected file is not a supported video file.")
 
-            local_ip = get_local_ip_for_target(roku_ip)
+            local_ip = get_local_ip_for_target(target_ip)
             port = self.server.server_port  # type: ignore[attr-defined]
             needs_remux = force_remux or (path.suffix.lower() not in DIRECT_ROKU_EXTENSIONS)
 
@@ -2253,11 +2377,13 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 cast_url = f"http://{local_ip}:{port}/local/{token}/{safe_name}"
                 video_format = "mp4"
 
-            cast_to_roku(
-                roku_ip=roku_ip,
+            backends.cast_media(
+                device_type=device_type,
+                target_ip=target_ip,
                 stream_url=cast_url,
                 title=path.stem,
                 video_format=video_format,
+                firetv_mode=firetv_mode,
             )
 
             self._send_json(

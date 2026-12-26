@@ -97,18 +97,27 @@
   </style>
 </head>
 <body>
-  <h1>Roku Stream Caster</h1>
+  <h1>Universal LAN Caster</h1>
 
   <div class="row">
     <div class="grow">
       <label for="serverUrl">Local Caster Server</label>
       <input id="serverUrl" type="text" value="http://localhost:8088" />
     </div>
+    <div style="width:128px">
+      <label for="deviceType">Target Device</label>
+      <select id="deviceType">
+        <option value="roku">Roku</option>
+        <option value="chromecast">Chromecast</option>
+        <option value="appletv">Apple TV</option>
+        <option value="firetv">Fire TV</option>
+      </select>
+    </div>
   </div>
 
   <div class="row">
     <div class="grow">
-      <label for="rokuIp">Roku IP Address</label>
+      <label for="rokuIp">Device IP Address</label>
       <input id="rokuIp" type="text" placeholder="192.168.1.42" />
     </div>
     <button id="scanBtn" class="btn-secondary" type="button">Scan</button>
