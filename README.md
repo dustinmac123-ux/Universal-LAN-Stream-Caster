@@ -171,17 +171,32 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 12
 
 ---
 
-## Security Notes
+## Security
 
-- **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media endpoints (`/hls/*`, `/local/*`, `/sub/*`, `/proxy/*`) are served to the LAN so your casting device can fetch streams.
-- **Phone Remote PIN & brute-force protection:** When `--allow-lan-ui` is enabled, LAN clients authenticate with a 4-digit PIN (auto-generated unless `--pin` is set) using an `HttpOnly; SameSite=Lax` cookie, protected by per-IP rate limiting (5 failed attempts triggers a 60-second lockout).
-- **DNS rebinding, Origin, & Content-Type protection:** All control endpoints (`/`, `/api/*`, `OPTIONS`) enforce `Host` header validation (`localhost` or plain IPv4/IPv6 addresses only, returning `403` otherwise), reject unknown or `null` `Origin` headers with `403` (allowing `localhost`, the app's own LAN IP for Phone Remote, and `chrome-extension://` / `moz-extension://` origins), and require `Content-Type: application/json` (`415` otherwise) on all JSON `POST` routes (with a binary upload exception for `/api/capture/chunk`).
-- **Browser hardening & input validation:** Responses include `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY` on the UI; casting and remote control targets are restricted to private/local IP addresses; `format_id`, URLs, local paths, JSON payloads, and forwarded HTTP headers are strictly validated and sanitized against CRLF/protocol injection; dynamic UI lists render via `textContent` to prevent XSS.
-- **Running security tests:** Verify the API security checks locally with:
-  ```bash
-  python3 -m unittest discover -s tests -v
-  ```
-- **Do not expose this server to the public internet.** It is designed strictly for trusted home/local networks.
+Universal LAN Stream Caster is designed for **trusted home/local networks** and includes layered defenses against unauthorized LAN access, cross-site browser attacks, and DNS rebinding:
+
+### Network & Access Control
+- **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media streaming routes (`/hls/*`, `/local/*`, `/sub/*`, `/proxy/*`) are served to the LAN so your TV or streaming stick can fetch playback streams.
+- **Phone Remote PIN & brute-force lockout:** When `--allow-lan-ui` is enabled, LAN clients must authenticate with a 4-digit PIN (auto-generated unless `--pin` is set) using an `HttpOnly; SameSite=Lax` session cookie (`caster_auth`), protected by per-IP rate limiting (5 failed attempts triggers a 60-second lockout).
+- **Host-only local installation:** `POST /api/vlc-plugin/install` is restricted to `localhost` even when `--allow-lan-ui` is enabled, so Phone Remote LAN clients cannot write files to the host computer.
+
+### Cross-Site (CSRF), CORS, & DNS Rebinding Protection
+- **Host header validation (anti–DNS rebinding):** All control endpoints (`/`, `/api/*`, `OPTIONS`) reject any `Host` header that is not `localhost` or a plain IPv4/IPv6 literal with `403 Forbidden`.
+- **Origin header enforcement:** Requests carrying an `Origin` header are rejected with `403 Forbidden` unless the origin is `localhost` / loopback, matches the request's own validated LAN IP `Host` (for Phone Remote), or is a companion browser extension (`chrome-extension://` / `moz-extension://`). `Origin: null` is always rejected.
+- **Strict JSON `Content-Type`:** All JSON `POST` routes (including `/api/auth/pin`) require `Content-Type: application/json` and return `415 Unsupported Media Type` otherwise, preventing CORS-preflightless cross-site `text/plain` or form `POST` attacks. (`/api/capture/chunk` is the sole binary upload exception and still enforces `Host`, `Origin`, and access control.)
+- **Browser hardening headers:** Responses include `X-Content-Type-Options: nosniff` on API/UI responses and `X-Frame-Options: DENY` on `/` to prevent clickjacking.
+
+### Input, File, & Plugin Safety
+- **Target & input validation:** Casting and remote control targets are restricted to private/local IP addresses; URLs, `format_id`, JSON payloads, HTTP `Range` offsets, and forwarded media headers are validated and sanitized against CRLF/protocol/shell injection (`shlex.quote` for ADB, XML escaping for DLNA).
+- **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
+
+### Verifying Security Locally
+Run the automated security and extension test suite (29 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, VLC Lua extension, and Firefox `.xpi` packaging):
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+> **Important:** Do **not** expose this server to the public internet or forward its port on your router. If you discover a security issue, please report it privately rather than posting exploit details in a public issue.
 
 ---
 
