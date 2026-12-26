@@ -130,7 +130,10 @@ function applyDeviceTab(device, doScan = false) {
   deviceSelectLabel.textContent = `Discovered ${meta.label} Devices`;
   deviceIpLabel.textContent = `${meta.label} IP Address`;
   castBtn.textContent = `Extract & Cast to ${meta.label}`;
-  remoteLabel.textContent = `${meta.label} Playback Controls`;
+  remoteLabel.textContent = `${meta.label} Remote`;
+  document.querySelectorAll('[data-remote-panel]').forEach((panel) => {
+    panel.classList.toggle('active', panel.dataset.remotePanel === device);
+  });
   deviceHint.textContent = meta.hint;
   firetvModeWrap.style.display = device === 'firetv' ? 'block' : 'none';
   nativeAppCheckbox.closest('label').style.display = device === 'roku' ? 'flex' : 'none';
@@ -727,7 +730,13 @@ document.querySelectorAll('[data-key]').forEach((btn) => {
   btn.addEventListener('click', async () => {
     const target = getTargetPayload();
     const label = DEVICE_META[activeDevice].label;
-    if (!target.target_ip) return setStatus(`Enter or select a ${label} IP first.`, 'err');
+    const statusEl = document.querySelector(`[data-device-remote-status="${activeDevice}"]`);
+    if (!target.target_ip) {
+      const msg = `Enter or select a ${label} IP above first.`;
+      setStatus(msg, 'err');
+      if (statusEl) { statusEl.textContent = msg; statusEl.className = 'roku-remote-status err'; }
+      return;
+    }
     try {
       const res = await fetch('/api/keypress', {
         method: 'POST',
@@ -736,8 +745,11 @@ document.querySelectorAll('[data-key]').forEach((btn) => {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Keypress failed');
+      const okMsg = `Sent ${btn.dataset.key} to ${label} (${target.target_ip}).`;
+      if (statusEl) { statusEl.textContent = okMsg; statusEl.className = 'roku-remote-status ok'; }
     } catch (err) {
       setStatus(err.message, 'err');
+      if (statusEl) { statusEl.textContent = err.message; statusEl.className = 'roku-remote-status err'; }
     }
   });
 });

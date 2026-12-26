@@ -39,8 +39,12 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
   - Load an `.m3u` / `.m3u8` playlist URL or paste raw M3U text, search by channel name or group, and cast in one click.
 - **Queue, Favorites & History:**
   - Persistent **Up Next Queue** (with **Play Next**), **Favorites**, and **Recent History** saved locally in `~/.config/universal-lan-caster/state.json`.
-- **Full Roku Remote Section:**
-  - Dedicated physical-style Roku remote built into the web UI with Power, Back/Home, the iconic purple cross D-Pad + OK, Instant Replay, Search, `*` Options, Rewind/Play/Forward, side Volume/Mute rocker, 4 quick-launch channel buttons (Netflix, YouTube, Disney+, Tubi), a Roku on-screen keyboard text sender, and optional PC keyboard arrow navigation.
+- **Physical-Style Remotes for Every Device:**
+  - Automatically switches to an authentic physical remote matching your selected device tab:
+    - **Roku Remote:** Matte-black chassis, blinking purple LED, Power, Back/Home, purple cross D-Pad + OK, Instant Replay/Search/`*` Options, Rewind/Play/Forward, side Volume/Mute rocker, 4 channel shortcuts (Netflix, YouTube, Disney+, Tubi), Roku keyboard text sender, and optional PC keyboard arrow navigation.
+    - **Chromecast / Google TV Remote:** Snow-white pebble layout with circular Seek (±15s) / Volume / Play-Pause ring, Stop/Quit Cast, and Mute.
+    - **Apple TV Siri Remote:** Brushed-silver aluminum chassis with circular clickpad D-Pad + Select, Power/Sleep, Back/Menu, TV/Home, Play/Pause, Skip, Mute, and vertical Volume rocker.
+    - **Fire TV Stick Remote:** Matte-black Alexa Voice Remote layout with circular D-Pad + Select, Power, Back/Home/Menu, playback controls, and Volume/Mute.
 - **Phone Remote (QR Code + 4-Digit PIN):**
   - Start with `--allow-lan-ui` (auto-generates a 4-digit PIN, or set your own with `--pin 1234`) and scan the **QR code** in the **Phone Remote** tab to control casting from your phone on the couch.
 - **Companion Browser Extensions (`extension/` for Chrome/Chromium & `extension-firefox/` for Firefox):**

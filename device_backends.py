@@ -510,10 +510,24 @@ def _remote_appletv(ip: str, key: str) -> None:
                 await rc.menu()
             elif key == "Home":
                 await rc.home()
+            elif key == "Up":
+                await rc.up()
+            elif key == "Down":
+                await rc.down()
+            elif key == "Left":
+                await rc.left()
+            elif key == "Right":
+                await rc.right()
+            elif key == "Select":
+                await rc.select()
             elif key == "VolumeUp":
                 await atv.audio.volume_up()
             elif key == "VolumeDown":
                 await atv.audio.volume_down()
+            elif key == "VolumeMute":
+                await atv.audio.set_volume(0)
+            elif key == "Power":
+                await atv.power.turn_off()
         finally:
             atv.close()
 
@@ -740,6 +754,13 @@ def _remote_firetv(ip: str, key: str, mode: str = "adb") -> None:
     if not adb_bin:
         raise RuntimeError("ADB is not installed.")
     keycode_map = {
+        "Power": "26",      # KEYCODE_POWER
+        "Up": "19",         # KEYCODE_DPAD_UP
+        "Down": "20",       # KEYCODE_DPAD_DOWN
+        "Left": "21",       # KEYCODE_DPAD_LEFT
+        "Right": "22",      # KEYCODE_DPAD_RIGHT
+        "Select": "23",     # KEYCODE_DPAD_CENTER
+        "Info": "82",       # KEYCODE_MENU
         "Play": "85",       # KEYCODE_MEDIA_PLAY_PAUSE
         "Rev": "89",        # KEYCODE_MEDIA_REWIND
         "Fwd": "90",        # KEYCODE_MEDIA_FAST_FORWARD

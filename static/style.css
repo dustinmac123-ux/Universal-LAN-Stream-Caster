@@ -415,3 +415,223 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 .roku-remote-status.ok { color: #7ee2a8; }
 .roku-remote-status.err { color: #ff9aa5; }
+
+.remote-panel { display: none; }
+.remote-panel.active { display: block; }
+
+/* ---- Chromecast / Google TV Snow-White Pebble Remote ---- */
+.cc-remote-body {
+  width: 196px;
+  padding: 20px 18px 22px;
+  border-radius: 44px;
+  background: linear-gradient(180deg, #f7f8fa 0%, #e5e8ee 100%);
+  border: 1px solid #d0d5df;
+  box-shadow:
+    inset 0 2px 4px rgba(255,255,255,0.9),
+    inset 0 -4px 10px rgba(0,0,0,0.08),
+    0 18px 34px rgba(0,0,0,0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  user-select: none;
+}
+.cc-ring {
+  position: relative;
+  width: 138px;
+  height: 138px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #eef0f5, #dce0e8);
+  border: 1px solid #c6cbd6;
+  box-shadow: inset 0 2px 6px rgba(0,0,0,0.1), 0 2px 4px rgba(255,255,255,0.7);
+}
+.cc-ring-btn {
+  position: absolute;
+  border: none;
+  background: transparent;
+  color: #3c4043;
+  font-size: 0.7rem;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 4px;
+}
+.cc-ring-btn:hover { color: #1a73e8; }
+.cc-ring-top    { top: 8px; left: 50%; transform: translateX(-50%); }
+.cc-ring-bottom { bottom: 8px; left: 50%; transform: translateX(-50%); }
+.cc-ring-left   { left: 6px; top: 50%; transform: translateY(-50%); }
+.cc-ring-right  { right: 6px; top: 50%; transform: translateY(-50%); }
+.cc-ring-center {
+  position: absolute;
+  top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 56px; height: 56px; border-radius: 50%;
+  border: 1px solid #c9ced9;
+  background: linear-gradient(180deg, #ffffff, #e6e9f0);
+  color: #202124; font-size: 1.05rem; cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.14);
+  display: flex; align-items: center; justify-content: center;
+}
+.cc-ring-center:active { transform: translate(-50%, -50%) scale(0.95); }
+.cc-row-2 { display: flex; gap: 22px; }
+.cc-btn {
+  border: 1px solid #cfd4de;
+  background: linear-gradient(180deg, #ffffff, #e4e7ee);
+  color: #3c4043; cursor: pointer;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.12);
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; font-weight: 700;
+}
+.cc-btn:hover { filter: brightness(0.97); }
+.cc-btn:active { transform: scale(0.95); }
+.cc-circle { width: 42px; height: 42px; border-radius: 50%; font-size: 0.95rem; }
+.cc-brand-mark { font-size: 1.1rem; font-weight: 800; color: #70757a; margin-top: 2px; }
+
+/* ---- Apple TV Silver Aluminum Siri Remote ---- */
+.atv-remote-body {
+  width: 186px;
+  padding: 16px 18px 22px;
+  border-radius: 28px;
+  background: linear-gradient(180deg, #dce1e9 0%, #c2c9d4 55%, #aeb6c4 100%);
+  border: 1px solid #edf0f5;
+  box-shadow:
+    inset 0 2px 4px rgba(255,255,255,0.7),
+    inset 0 -3px 8px rgba(0,0,0,0.2),
+    0 18px 34px rgba(0,0,0,0.5);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 13px;
+  user-select: none;
+}
+.atv-top-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+}
+.atv-mic-dot { width: 6px; height: 6px; border-radius: 50%; background: #5a606c; }
+.atv-btn {
+  border: 1px solid #1b1d22;
+  background: linear-gradient(180deg, #32363f, #1c1e24);
+  color: #f0f3f8; cursor: pointer;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.1);
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; font-weight: 700;
+}
+.atv-btn:hover { filter: brightness(1.15); }
+.atv-btn:active { transform: scale(0.95); }
+.atv-power { width: 28px; height: 28px; border-radius: 50%; font-size: 0.85rem; }
+.atv-clickpad {
+  position: relative;
+  width: 136px; height: 136px; border-radius: 50%;
+  background: radial-gradient(circle, #272a32 0%, #17191f 75%);
+  border: 2px solid #8f98a6;
+  box-shadow: inset 0 3px 8px rgba(0,0,0,0.6), 0 3px 6px rgba(0,0,0,0.28);
+}
+.atv-pad-btn {
+  position: absolute; border: none; background: transparent;
+  color: #aeb6c7; font-size: 0.72rem; cursor: pointer; padding: 6px;
+}
+.atv-pad-btn:hover { color: #fff; }
+.atv-up    { top: 4px; left: 50%; transform: translateX(-50%); }
+.atv-down  { bottom: 4px; left: 50%; transform: translateX(-50%); }
+.atv-left  { left: 4px; top: 50%; transform: translateY(-50%); }
+.atv-right { right: 4px; top: 50%; transform: translateY(-50%); }
+.atv-pad-ok {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 56px; height: 56px; border-radius: 50%;
+  border: 1px solid #353945;
+  background: radial-gradient(circle at 35% 30%, #2d313b, #181a20);
+  cursor: pointer;
+}
+.atv-pad-ok:active { transform: translate(-50%, -50%) scale(0.95); }
+.atv-row-2 { display: flex; gap: 22px; }
+.atv-circle { width: 42px; height: 42px; border-radius: 50%; font-size: 0.95rem; }
+.atv-lower-grid { display: flex; gap: 22px; align-items: center; }
+.atv-col { display: flex; flex-direction: column; gap: 12px; }
+.atv-vol-pill {
+  width: 42px; height: 96px; border-radius: 21px;
+  background: linear-gradient(180deg, #32363f, #1c1e24);
+  border: 1px solid #1b1d22;
+  display: flex; flex-direction: column; justify-content: space-between;
+  overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.35);
+}
+.atv-vol-btn {
+  flex: 1; border: none; background: transparent; color: #f0f3f8;
+  font-size: 1.05rem; font-weight: 700; cursor: pointer;
+}
+.atv-vol-btn:hover { background: rgba(255,255,255,0.08); }
+.atv-small-pill { width: 52px; height: 28px; border-radius: 14px; font-size: 0.8rem; }
+.atv-brand-mark { font-size: 0.85rem; font-weight: 700; color: #525966; letter-spacing: 0.04em; }
+
+/* ---- Fire TV Stick Matte-Black Remote ---- */
+.ftv-remote-body {
+  width: 196px;
+  padding: 16px 18px 22px;
+  border-radius: 30px;
+  background: linear-gradient(180deg, #24272f 0%, #15171d 100%);
+  border: 1px solid #353946;
+  box-shadow:
+    inset 0 2px 3px rgba(255,255,255,0.07),
+    0 18px 34px rgba(0,0,0,0.55);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 13px;
+  user-select: none;
+}
+.ftv-top-row {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 0 4px;
+}
+.ftv-mic-led { width: 8px; height: 8px; border-radius: 50%; background: #26a6ff; box-shadow: 0 0 6px #26a6ff; }
+.ftv-btn {
+  border: 1px solid #353a48;
+  background: linear-gradient(180deg, #2d313d, #1e212a);
+  color: #eceff7; cursor: pointer;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.45);
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; font-weight: 700;
+}
+.ftv-btn:hover { filter: brightness(1.15); }
+.ftv-btn:active { transform: scale(0.95); }
+.ftv-power { width: 32px; height: 32px; border-radius: 50%; color: #ff6b78; font-size: 0.9rem; }
+.ftv-ring {
+  position: relative;
+  width: 138px; height: 138px; border-radius: 50%;
+  background: linear-gradient(180deg, #2e3340, #1b1e26);
+  border: 2px solid #454b5c;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.45);
+}
+.ftv-ring-btn {
+  position: absolute; border: none; background: transparent;
+  color: #cfd5e6; font-size: 0.78rem; cursor: pointer; padding: 6px;
+}
+.ftv-ring-btn:hover { color: #ff9900; }
+.ftv-up    { top: 4px; left: 50%; transform: translateX(-50%); }
+.ftv-down  { bottom: 4px; left: 50%; transform: translateX(-50%); }
+.ftv-left  { left: 4px; top: 50%; transform: translateY(-50%); }
+.ftv-right { right: 4px; top: 50%; transform: translateY(-50%); }
+.ftv-ring-ok {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 56px; height: 56px; border-radius: 50%;
+  border: 1px solid #454b5c;
+  background: radial-gradient(circle at 35% 30%, #2a2e39, #15171d);
+  cursor: pointer;
+}
+.ftv-ring-ok:active { transform: translate(-50%, -50%) scale(0.95); }
+.ftv-row-3 { width: 100%; display: flex; justify-content: space-between; padding: 0 6px; }
+.ftv-circle { width: 40px; height: 40px; border-radius: 50%; font-size: 0.95rem; }
+.ftv-vol-row { display: flex; gap: 22px; align-items: center; }
+.ftv-vol-pill {
+  width: 40px; height: 84px; border-radius: 20px;
+  background: linear-gradient(180deg, #2d313d, #1e212a);
+  border: 1px solid #353a48;
+  display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.45);
+}
+.ftv-vol-btn {
+  flex: 1; border: none; background: transparent; color: #eceff7;
+  font-size: 1.05rem; font-weight: 700; cursor: pointer;
+}
+.ftv-vol-btn:hover { background: rgba(255,255,255,0.08); }
+.ftv-brand-mark { font-size: 0.85rem; font-weight: 800; color: #ff9900; letter-spacing: 0.06em; }
