@@ -27,6 +27,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -57,8 +58,8 @@ from state_store import StateStore
 
 STATE_STORE = StateStore()
 
-APP_VERSION = "2.4.0"
-BUILD_NUMBER = "2026.12.25.8"
+APP_VERSION = "2.5.0"
+BUILD_NUMBER = "2026.12.25.9"
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
 
@@ -236,6 +237,87 @@ def install_vlc_plugin() -> dict[str, Any]:
 
 
 ALLOW_LAN_UI = False
+HTTPS_PORT: int = 0
+
+
+def ensure_self_signed_cert(cert_dir: Path, lan_ip: str) -> tuple[Path, Path]:
+    """Generate (or reuse) a self-signed TLS cert with localhost + LAN IP SANs via openssl."""
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    cert_path = cert_dir / "cert.pem"
+    key_path = cert_dir / "key.pem"
+    ip_stamp = cert_dir / "san_ip.txt"
+
+    if cert_path.is_file() and key_path.is_file():
+        try:
+            if ip_stamp.is_file() and ip_stamp.read_text(encoding="utf-8").strip() == lan_ip:
+                return cert_path, key_path
+        except OSError:
+            pass
+
+    openssl_bin = shutil.which("openssl")
+    if not openssl_bin:
+        raise RuntimeError(
+            "openssl is required to generate a self-signed HTTPS certificate. "
+            "Install openssl or provide --tls-cert and --tls-key."
+        )
+
+    sans = ["DNS:localhost", "IP:127.0.0.1", "IP:::1"]
+    try:
+        parsed_lan = ipaddress.ip_address(lan_ip)
+        if str(parsed_lan) not in {"127.0.0.1", "::1"}:
+            sans.append(f"IP:{parsed_lan}")
+    except ValueError:
+        pass
+
+    proc = subprocess.run(
+        [
+            openssl_bin,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            str(key_path),
+            "-out",
+            str(cert_path),
+            "-days",
+            "365",
+            "-nodes",
+            "-subj",
+            "/CN=Universal-LAN-Stream-Caster",
+            "-addext",
+            "subjectAltName=" + ",".join(sans),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"openssl failed to generate certificate: {proc.stderr.strip()}")
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    ip_stamp.write_text(lan_ip, encoding="utf-8")
+    return cert_path, key_path
+
+
+def create_https_server(
+    host: str,
+    https_port: int,
+    media_http_port: int,
+    cert_path: Path,
+    key_path: Path,
+) -> ThreadingHTTPServer:
+    """Create a TLS 1.2+ ThreadingHTTPServer for encrypted Phone Remote / UI access."""
+    https_server = ThreadingHTTPServer((host, https_port), RokuCasterHandler)
+    https_server.media_http_port = media_http_port  # type: ignore[attr-defined]
+    https_server.is_https = True  # type: ignore[attr-defined]
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
+    return https_server
 def validate_ip(ip_str: str) -> str:
     ip_str = ip_str.strip()
     try:
@@ -1120,6 +1202,12 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[{self.log_date_time_string()}] {self.address_string()} - {format % args}\n")
 
+    def _media_http_port(self) -> int:
+        return int(getattr(self.server, "media_http_port", self.server.server_port))  # type: ignore[attr-defined]
+
+    def _is_https_request(self) -> bool:
+        return bool(getattr(self.server, "is_https", False))
+
     def _is_loopback_client(self) -> bool:
         client_ip = (self.client_address[0] or "").strip()
         try:
@@ -1389,12 +1477,16 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/phone-remote":
             lan_ip = get_primary_lan_ip()
-            port = self.server.server_port  # type: ignore[attr-defined]
-            lan_url = f"http://{lan_ip}:{port}"
+            if HTTPS_PORT:
+                lan_url = f"https://{lan_ip}:{HTTPS_PORT}"
+            else:
+                port = self._media_http_port()
+                lan_url = f"http://{lan_ip}:{port}"
             self._send_json(
                 200,
                 {
                     "lan_url": lan_url,
+                    "https_enabled": bool(HTTPS_PORT),
                     "allow_lan_ui": ALLOW_LAN_UI,
                     "pin": LAN_PIN if self._is_loopback_client() else ("••••" if LAN_PIN else ""),
                     "qr_svg": generate_qr_svg(lan_url),
@@ -1493,7 +1585,10 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Set-Cookie", f"caster_auth={token}; HttpOnly; SameSite=Lax; Path=/")
+            cookie_attrs = "HttpOnly; SameSite=Lax; Path=/"
+            if self._is_https_request():
+                cookie_attrs = "HttpOnly; SameSite=Lax; Secure; Path=/"
+            self.send_header("Set-Cookie", f"caster_auth={token}; {cookie_attrs}")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -1534,7 +1629,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 target_ip = validate_ip(target_ip)
                 job_id = HLS_MANAGER.start_live_capture(use_hw_encode=use_hw)
                 local_ip = get_local_ip_for_target(target_ip)
-                port = self.server.server_port  # type: ignore[attr-defined]
+                port = self._media_http_port()
                 hls_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
                 self._send_json(200, {"job_id": job_id, "hls_url": hls_url})
             except Exception as exc:
@@ -1839,7 +1934,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     use_hw_encode=use_hw_encode,
                 )
                 local_ip = get_local_ip_for_target(target_ip)
-                port = self.server.server_port  # type: ignore[attr-defined]
+                port = self._media_http_port()
                 cast_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
                 video_format = "hls"
                 remuxed = True
@@ -1847,7 +1942,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 target_ip = validate_ip(target_ip)
                 stream_id = register_proxy_stream(info)
                 local_ip = get_local_ip_for_target(target_ip)
-                port = self.server.server_port  # type: ignore[attr-defined]
+                port = self._media_http_port()
                 ext = "m3u8" if video_format == "hls" else (info["ext"] or "mp4")
                 cast_url = f"http://{local_ip}:{port}/proxy/{stream_id}/stream.{ext}"
                 proxied = True
@@ -1902,7 +1997,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 raise ValueError("Selected file is not a supported video file.")
 
             local_ip = get_local_ip_for_target(target_ip)
-            port = self.server.server_port  # type: ignore[attr-defined]
+            port = self._media_http_port()
             sub_path = find_sidecar_subtitle(path) if use_subtitles else None
             sub_url: str | None = None
             burn_sub: Path | None = None
@@ -2142,9 +2237,30 @@ def main() -> None:
         default="",
         help="Optional 4-digit PIN to protect LAN UI access (auto-generated when --allow-lan-ui is set without --pin).",
     )
+    parser.add_argument(
+        "--https",
+        action="store_true",
+        help="Also serve the UI & Phone Remote over self-signed HTTPS (keeps HTTP port for TV media streams).",
+    )
+    parser.add_argument(
+        "--https-port",
+        type=int,
+        default=8443,
+        help="Port for the optional HTTPS Phone Remote listener (default: 8443).",
+    )
+    parser.add_argument(
+        "--tls-cert",
+        default="",
+        help="Optional path to a custom TLS certificate PEM file (used with --https).",
+    )
+    parser.add_argument(
+        "--tls-key",
+        default="",
+        help="Optional path to a custom TLS private key PEM file (used with --https).",
+    )
     args = parser.parse_args()
 
-    global ALLOW_LAN_UI, LAN_PIN
+    global ALLOW_LAN_UI, LAN_PIN, HTTPS_PORT
     ALLOW_LAN_UI = bool(args.allow_lan_ui)
     if args.pin.strip():
         LAN_PIN = args.pin.strip()
@@ -2152,10 +2268,35 @@ def main() -> None:
         LAN_PIN = f"{secrets.randbelow(10000):04d}"
 
     server = ThreadingHTTPServer((args.host, args.port), RokuCasterHandler)
+    lan_ip = get_primary_lan_ip()
+    https_server: ThreadingHTTPServer | None = None
+    https_thread: threading.Thread | None = None
+
+    if args.https:
+        if args.tls_cert and args.tls_key:
+            cert_path = Path(args.tls_cert).expanduser().resolve()
+            key_path = Path(args.tls_key).expanduser().resolve()
+        else:
+            tls_dir = Path.home() / ".config" / "universal-lan-caster" / "tls"
+            cert_path, key_path = ensure_self_signed_cert(tls_dir, lan_ip)
+        https_server = create_https_server(
+            host=args.host,
+            https_port=args.https_port,
+            media_http_port=args.port,
+            cert_path=cert_path,
+            key_path=key_path,
+        )
+        HTTPS_PORT = args.https_port
+        https_thread = threading.Thread(target=https_server.serve_forever, daemon=True)
+        https_thread.start()
+
     print(f"Universal LAN Stream Caster v{APP_VERSION} (Build {BUILD_NUMBER}) running at http://localhost:{args.port}")
+    if HTTPS_PORT:
+        print(f"HTTPS UI listener active at https://localhost:{HTTPS_PORT} (self-signed TLS 1.2+)")
     if ALLOW_LAN_UI:
-        lan_ip = get_primary_lan_ip()
-        print(f"Phone Remote enabled at http://{lan_ip}:{args.port} (PIN: {LAN_PIN})")
+        scheme = "https" if HTTPS_PORT else "http"
+        remote_port = HTTPS_PORT or args.port
+        print(f"Phone Remote enabled at {scheme}://{lan_ip}:{remote_port} (PIN: {LAN_PIN})")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()
@@ -2163,6 +2304,9 @@ def main() -> None:
         print("\nShutting down...")
     finally:
         HLS_MANAGER.stop_current()
+        if https_server is not None:
+            https_server.shutdown()
+            https_server.server_close()
         server.server_close()
 
 

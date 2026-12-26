@@ -267,5 +267,104 @@ class StaticAssetServingTests(unittest.TestCase):
             self.assertEqual(resp.status, 400)
 
 
+class HttpsListenerTests(unittest.TestCase):
+    @unittest.skipUnless(__import__("shutil").which("openssl"), "openssl not installed")
+    def test_self_signed_https_server_and_secure_cookie(self) -> None:
+        import json
+        import os
+        import ssl
+
+        orig_allow_lan = caster.ALLOW_LAN_UI
+        orig_pin = caster.LAN_PIN
+        orig_https_port = caster.HTTPS_PORT
+        orig_tokens = set(caster.AUTH_TOKENS)
+        orig_failures = dict(caster.PIN_FAILURES)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tls_dir = Path(tmpdir) / "tls"
+            cert_path, key_path = caster.ensure_self_signed_cert(tls_dir, "192.168.1.50")
+            self.assertTrue(cert_path.is_file())
+            self.assertTrue(key_path.is_file())
+            if os.name != "nt":
+                self.assertEqual(os.stat(key_path).st_mode & 0o777, 0o600)
+
+            # Second call with same IP reuses existing files
+            cert_mtime = cert_path.stat().st_mtime_ns
+            cert_path2, _ = caster.ensure_self_signed_cert(tls_dir, "192.168.1.50")
+            self.assertEqual(cert_path2.stat().st_mtime_ns, cert_mtime)
+
+            https_server = caster.create_https_server(
+                host="127.0.0.1",
+                https_port=0,
+                media_http_port=8088,
+                cert_path=cert_path,
+                key_path=key_path,
+            )
+            https_port = https_server.server_port
+            t = threading.Thread(target=https_server.serve_forever, daemon=True)
+            t.start()
+            try:
+                caster.ALLOW_LAN_UI = True
+                caster.LAN_PIN = "7788"
+                caster.HTTPS_PORT = https_port
+                caster.AUTH_TOKENS.clear()
+                caster.PIN_FAILURES.clear()
+
+                client_ctx = ssl.create_default_context()
+                client_ctx.check_hostname = False
+                client_ctx.verify_mode = ssl.CERT_NONE
+
+                # 1. GET /api/capabilities over HTTPS
+                conn = http.client.HTTPSConnection("127.0.0.1", https_port, context=client_ctx, timeout=5)
+                conn.request("GET", "/api/capabilities", headers={"Host": f"localhost:{https_port}"})
+                resp = conn.getresponse()
+                caps = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertIn("version", caps)
+
+                # 2. POST /api/auth/pin over HTTPS sets Secure cookie
+                conn = http.client.HTTPSConnection("127.0.0.1", https_port, context=client_ctx, timeout=5)
+                conn.request(
+                    "POST",
+                    "/api/auth/pin",
+                    body=json.dumps({"pin": "7788"}),
+                    headers={
+                        "Host": f"192.168.1.50:{https_port}",
+                        "Origin": f"https://192.168.1.50:{https_port}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                cookie = resp.headers.get("Set-Cookie") or ""
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Secure", cookie)
+                self.assertIn("HttpOnly", cookie)
+
+                # 3. GET /api/phone-remote returns https:// URL
+                conn = http.client.HTTPSConnection("127.0.0.1", https_port, context=client_ctx, timeout=5)
+                conn.request("GET", "/api/phone-remote", headers={"Host": f"localhost:{https_port}"})
+                resp = conn.getresponse()
+                pr = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(pr["https_enabled"])
+                self.assertTrue(pr["lan_url"].startswith("https://"))
+                self.assertTrue(pr["lan_url"].endswith(f":{https_port}"))
+            finally:
+                https_server.shutdown()
+                https_server.server_close()
+                t.join(timeout=5)
+                caster.ALLOW_LAN_UI = orig_allow_lan
+                caster.LAN_PIN = orig_pin
+                caster.HTTPS_PORT = orig_https_port
+                caster.AUTH_TOKENS.clear()
+                caster.AUTH_TOKENS.update(orig_tokens)
+                caster.PIN_FAILURES.clear()
+                caster.PIN_FAILURES.update(orig_failures)
+
+
 if __name__ == "__main__":
     unittest.main()

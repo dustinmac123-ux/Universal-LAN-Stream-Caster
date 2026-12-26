@@ -1,6 +1,8 @@
 # Universal LAN Stream Caster
 
-**Version:** `2.4.0` | **Build:** `2026.12.25.8` | **License:** MIT
+[![CI](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/actions/workflows/ci.yml/badge.svg)](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/actions/workflows/ci.yml)
+
+**Version:** `2.5.0` | **Build:** `2026.12.25.9` | **License:** MIT
 
 A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
@@ -64,7 +66,8 @@ Universal-LAN-Stream-Caster/
 ├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
-├── tests/                # Automated security, core module, & extension unit tests (44 tests)
+├── .github/workflows/    # GitHub Actions CI (Python 3.11 & 3.12 + Lua + OpenSSL tests)
+├── tests/                # Automated security, core module, HTTPS & extension unit tests (45 tests)
 ├── LICENSE               # MIT License
 └── README.md
 ```
@@ -153,13 +156,16 @@ playwright install chromium
 
 ### CLI Options
 ```bash
-python3 caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 1234]
+python3 caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 1234] [--https] [--https-port 8443]
 ```
 *(You can also run `python3 roku_caster.py` as a backwards-compatible alias.)*
 - `--host`: Interface to bind to (default `0.0.0.0` so your TV/streaming device can fetch local media, HLS, subtitles, and proxy streams).
-- `--port`: Port for the local server (default `8088`).
+- `--port`: Port for the local HTTP server and TV media streams (default `8088`).
 - `--allow-lan-ui`: Enables the **Phone Remote** on your LAN (auto-generates a 4-digit PIN unless `--pin` is provided).
 - `--pin`: Custom PIN to protect Phone Remote LAN access.
+- `--https`: Also starts an encrypted **TLS 1.2+ HTTPS** listener (auto-generating a self-signed certificate with `localhost` + LAN IP SANs via `openssl`) for Phone Remote on shared Wi-Fi, while keeping `--port` over HTTP so smart TVs can fetch media streams without certificate errors.
+- `--https-port`: Port for the optional HTTPS listener (default `8443`).
+- `--tls-cert` / `--tls-key`: Optional paths to custom PEM certificate and private key files when using `--https`.
 
 ---
 
@@ -184,6 +190,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 ### Network & Access Control
 - **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media streaming routes (`/hls/*`, `/local/*`, `/sub/*`, `/proxy/*`) are served to the LAN so your TV or streaming stick can fetch playback streams.
 - **Phone Remote PIN & brute-force lockout:** When `--allow-lan-ui` is enabled, LAN clients must authenticate with a 4-digit PIN (auto-generated unless `--pin` is set) using an `HttpOnly; SameSite=Lax` session cookie (`caster_auth`), protected by per-IP rate limiting (5 failed attempts triggers a 60-second lockout).
+- **Optional self-signed HTTPS for Phone Remote (`--https`):** Pass `--allow-lan-ui --https` to serve the UI and Phone Remote over TLS 1.2+ on port `8443` (with `Secure` PIN cookies, `0600` private key permissions, and an automatic `https://` QR code) while keeping port `8088` on HTTP strictly for TV media stream delivery.
 - **Host-only local installation:** `POST /api/vlc-plugin/install` is restricted to `localhost` even when `--allow-lan-ui` is enabled, so Phone Remote LAN clients cannot write files to the host computer.
 
 ### Cross-Site (CSRF), CORS, & DNS Rebinding Protection
@@ -197,7 +204,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security, core module, and extension test suite (44 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, `StateStore`, `HlsRemuxManager`, M3U parsing, `device_backends`, Roku Remote endpoints, static asset serving, VLC Lua extension & sandbox compatibility, and Firefox `.xpi` packaging):
+Run the automated security, core module, HTTPS, and extension test suite (45 tests — also run automatically on every push and pull request via GitHub Actions CI):
 ```bash
 python3 -m unittest discover -s tests -v
 ```
