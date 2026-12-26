@@ -1,6 +1,6 @@
 # Contributing to Universal LAN Stream Caster
 
-Thanks for your interest in contributing! Pull requests, bug reports, device compatibility fixes, UI improvements, and documentation updates are all welcome during the Public Beta and beyond.
+Thanks for your interest in contributing! Pull requests, bug reports, device compatibility fixes, UI improvements, and documentation updates are all welcome.
 
 ## Getting Started
 

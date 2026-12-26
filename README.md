@@ -2,9 +2,7 @@
 
 [![CI](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/actions/workflows/ci.yml/badge.svg)](https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster/actions/workflows/ci.yml)
 
-**Release:** `Public Beta` | **Version:** `2.5.0-beta.1` | **Build:** `2026.12.25.10` | **License:** MIT
-
-> **Public Beta Notice:** Welcome to the first public beta of Universal LAN Stream Caster! Core casting, all four physical device remotes, browser/VLC extensions, and API security hardening are feature-complete and verified by 56 automated tests. Please open an issue on GitHub for bug reports or device quirks (and report any security issues privately).
+**Version:** `2.5.0` | **Build:** `2026.12.26.1` | **License:** MIT
 
 A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 

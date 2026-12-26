@@ -7,7 +7,7 @@
     <key>CFBundleName</key>
     <string>UniversalLANCaster</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.5.0-beta.1</string>
+    <string>2.5.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>NSLocalNetworkUsageDescription</key>
