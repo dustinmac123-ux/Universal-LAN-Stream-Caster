@@ -14,7 +14,7 @@ Type=Application
 Name=Universal LAN Stream Caster
 Comment=Cast videos to Roku, Chromecast, Apple TV, and Fire TV
 Exec=/usr/bin/env bash -c 'cd "$DIR" && ./start.sh'
-Icon=video-display
+Icon=$DIR/static/icon.svg
 Terminal=false
 Categories=AudioVideo;Video;Network;
 EOF

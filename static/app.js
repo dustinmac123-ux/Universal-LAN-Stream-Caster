@@ -121,6 +121,7 @@ function getTargetPayload() {
 
 function applyDeviceTab(device, doScan = false) {
   activeDevice = device;
+  document.body.dataset.theme = device;
   localStorage.setItem('caster_active_device', device);
   const meta = DEVICE_META[device];
 
@@ -185,9 +186,23 @@ document.querySelectorAll('.tab-btn[data-tab]').forEach((btn) => {
   });
 });
 
+const toastBanner = document.getElementById('toastBanner');
+let toastTimer = null;
+
+function showToast(msg, kind = 'info') {
+  if (!toastBanner || !msg) return;
+  toastBanner.textContent = msg;
+  toastBanner.className = 'toast-banner show ' + (kind || 'info');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastBanner.classList.remove('show');
+  }, 3400);
+}
+
 function setStatus(msg, kind = 'info') {
   statusBox.textContent = msg;
   statusBox.className = 'status show ' + kind;
+  showToast(msg, kind);
 }
 
 function showMediaInfo(data) {
@@ -747,6 +762,7 @@ document.querySelectorAll('[data-key]').forEach((btn) => {
       if (!res.ok) throw new Error(data.error || 'Keypress failed');
       const okMsg = `Sent ${btn.dataset.key} to ${label} (${target.target_ip}).`;
       if (statusEl) { statusEl.textContent = okMsg; statusEl.className = 'roku-remote-status ok'; }
+      showToast(okMsg, 'ok');
     } catch (err) {
       setStatus(err.message, 'err');
       if (statusEl) { statusEl.textContent = err.message; statusEl.className = 'roku-remote-status err'; }
@@ -774,6 +790,7 @@ function setRokuRemoteStatus(msg, kind = '') {
   if (!rokuRemoteStatus) return;
   rokuRemoteStatus.textContent = msg;
   rokuRemoteStatus.className = 'roku-remote-status' + (kind ? ' ' + kind : '');
+  if (kind) showToast(msg, kind);
 }
 
 function blinkRokuLed() {

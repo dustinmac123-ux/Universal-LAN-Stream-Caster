@@ -4,9 +4,10 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Universal LAN Stream Caster</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
-<body>
+<body data-theme="roku">
   <div id="pinOverlay" class="pin-overlay">
     <div class="pin-box">
       <h2 style="margin:0;font-size:1.1rem">Enter Phone Remote PIN</h2>
@@ -39,8 +40,13 @@
   </div>
   <div class="container">
     <div>
-      <h1>Universal LAN Stream Caster</h1>
-      <p class="subtitle">Cast web videos, live streams, browser tabs, local files, and IPTV playlists to Roku, Chromecast, Apple TV, or Fire TV Stick.</p>
+      <div class="brand-header">
+        <img src="/static/icon.svg" alt="" class="brand-icon" />
+        <div>
+          <h1>Universal LAN Stream Caster</h1>
+          <p class="subtitle">Cast web videos, live streams, browser tabs, local files, and IPTV playlists to Roku, Chromecast, Apple TV, or Fire TV Stick.</p>
+        </div>
+      </div>
       <div id="capBadges" class="badges"></div>
     </div>
 
@@ -538,6 +544,7 @@
     <div class="hint" id="versionFooter" style="text-align:center;opacity:0.75">Universal LAN Stream Caster</div>
   </div>
 
+  <div id="toastBanner" class="toast-banner" role="status" aria-live="polite"></div>
   <script src="/static/app.js"></script>
 </body>
 </html>

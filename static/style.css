@@ -10,6 +10,10 @@
   --ok: #2ecc71;
   --err: #ff5c6c;
 }
+body[data-theme="roku"]       { --accent: #7c4dff; --accent-hover: #6b38fb; }
+body[data-theme="chromecast"] { --accent: #2f80ed; --accent-hover: #1e6fd9; }
+body[data-theme="appletv"]    { --accent: #6c8ebf; --accent-hover: #5879a8; }
+body[data-theme="firetv"]     { --accent: #f58a07; --accent-hover: #dc7900; }
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -635,3 +639,42 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 .ftv-vol-btn:hover { background: rgba(255,255,255,0.08); }
 .ftv-brand-mark { font-size: 0.85rem; font-weight: 800; color: #ff9900; letter-spacing: 0.06em; }
+
+/* ---- Header Brand Icon & Floating Status Toast ---- */
+.brand-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.brand-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.35);
+}
+.toast-banner {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  max-width: 380px;
+  padding: 11px 15px;
+  border-radius: 11px;
+  background: rgba(24, 28, 39, 0.94);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  box-shadow: 0 12px 28px rgba(0,0,0,0.45);
+  opacity: 0;
+  transform: translateY(14px);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  z-index: 1200;
+}
+.toast-banner.show { opacity: 1; transform: translateY(0); }
+.toast-banner.ok   { border-left-color: var(--ok); }
+.toast-banner.err  { border-left-color: var(--err); }
+.toast-banner.info { border-left-color: var(--accent); }
