@@ -313,11 +313,22 @@ def _connect_chromecast(ip: str, port: int | None = None) -> Any:
     return cast
 
 
-def _cast_chromecast(ip: str, stream_url: str, title: str, video_format: str) -> None:
+def _cast_chromecast(
+    ip: str,
+    stream_url: str,
+    title: str,
+    video_format: str,
+    subtitle_url: str | None = None,
+) -> None:
     cast = _connect_chromecast(ip)
     try:
         mc = cast.media_controller
-        mc.play_media(stream_url, _mime_for_format(video_format), title=title[:120])
+        kwargs: dict[str, Any] = {"title": title[:120]}
+        if subtitle_url:
+            kwargs["subtitles"] = subtitle_url
+            kwargs["subtitles_lang"] = "en-US"
+            kwargs["subtitles_mime"] = "text/vtt"
+        mc.play_media(stream_url, _mime_for_format(video_format), **kwargs)
         mc.block_until_active(timeout=8)
         mc.play()
     finally:
@@ -721,12 +732,13 @@ def cast_media(
     title: str,
     video_format: str,
     firetv_mode: str = "adb",
+    subtitle_url: str | None = None,
 ) -> None:
     dtype = (device_type or "roku").strip().lower()
     if dtype == "roku":
         _cast_roku(target_ip, stream_url, title, video_format)
     elif dtype == "chromecast":
-        _cast_chromecast(target_ip, stream_url, title, video_format)
+        _cast_chromecast(target_ip, stream_url, title, video_format, subtitle_url=subtitle_url)
     elif dtype == "appletv":
         _cast_appletv(target_ip, stream_url)
     elif dtype == "firetv":

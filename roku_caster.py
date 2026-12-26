@@ -18,11 +18,13 @@ from __future__ import annotations
 import argparse
 import atexit
 import html
+import io
 import ipaddress
 import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -35,11 +37,15 @@ import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import device_backends as backends
+from state_store import StateStore
+
+STATE_STORE = StateStore()
 
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
@@ -57,8 +63,12 @@ DIRECT_ROKU_EXTENSIONS = {".mp4", ".m4v", ".mov"}
 # In-memory registries
 PROXY_STREAMS: dict[str, dict[str, Any]] = {}
 LOCAL_FILES: dict[str, Path] = {}
+SUBTITLE_FILES: dict[str, bytes] = {}
 REGISTRY_LOCK = threading.Lock()
 MAX_REGISTRY_ITEMS = 30
+AUTH_TOKENS: set[str] = set()
+LAN_PIN: str | None = None
+HW_ENCODER_CACHE: str | None = None
 
 # yt-dlp format selector favoring single-file H.264/AAC MP4 or HLS streams that Roku supports natively.
 FORMAT_SELECTORS = {
@@ -107,7 +117,36 @@ ALLOWED_ROKU_KEYS = {
 # Capabilities & Helpers
 # ---------------------------------------------------------------------------
 
-def get_capabilities() -> dict[str, bool]:
+def detect_hw_encoder() -> str:
+    """Detect available hardware H.264 encoder (nvenc, vaapi, qsv), else 'libx264'."""
+    global HW_ENCODER_CACHE
+    if HW_ENCODER_CACHE is not None:
+        return HW_ENCODER_CACHE
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        HW_ENCODER_CACHE = "libx264"
+        return HW_ENCODER_CACHE
+    try:
+        out = subprocess.check_output(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        if "h264_nvenc" in out and Path("/dev/nvidia0").exists():
+            HW_ENCODER_CACHE = "h264_nvenc"
+        elif "h264_vaapi" in out and Path("/dev/dri/renderD128").exists():
+            HW_ENCODER_CACHE = "h264_vaapi"
+        elif "h264_qsv" in out and Path("/dev/dri/renderD128").exists():
+            HW_ENCODER_CACHE = "h264_qsv"
+        else:
+            HW_ENCODER_CACHE = "libx264"
+    except Exception:
+        HW_ENCODER_CACHE = "libx264"
+    return HW_ENCODER_CACHE
+
+
+def get_capabilities() -> dict[str, Any]:
     has_ytdlp = bool(shutil.which("yt-dlp"))
     if not has_ytdlp:
         try:
@@ -131,10 +170,11 @@ def get_capabilities() -> dict[str, bool]:
     except ImportError:
         pass
 
-    caps = {
+    caps: dict[str, Any] = {
         "yt_dlp": has_ytdlp,
         "streamlink": has_streamlink,
         "ffmpeg": bool(shutil.which("ffmpeg")),
+        "hw_encoder": detect_hw_encoder(),
         "playwright": has_playwright,
     }
     caps.update(backends.get_device_capabilities())
@@ -187,6 +227,71 @@ def get_local_ip_for_target(target_ip: str) -> str:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect((target_ip, ROKU_ECP_PORT))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def srt_to_vtt(srt_text: str) -> str:
+    """Convert SubRip (.srt) text to WebVTT (.vtt)."""
+    body = srt_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    # Convert 00:01:02,345 --> 00:01:05,678 to 00:01:02.345 --> 00:01:05.678
+    body = re.sub(
+        r"(\d{2}:\d{2}:\d{2}),(\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}),(\d{3})",
+        r"\1.\2.\3",
+        body,
+    )
+    return "WEBVTT\n\n" + body.strip() + "\n"
+
+
+def find_sidecar_subtitle(video_path: Path) -> Path | None:
+    """Locate a matching .vtt or .srt subtitle file next to a local video."""
+    stem = video_path.stem
+    parent = video_path.parent
+    candidates = [
+        parent / f"{stem}.vtt",
+        parent / f"{stem}.srt",
+        parent / f"{stem}.en.vtt",
+        parent / f"{stem}.en.srt",
+        parent / f"{stem}.eng.vtt",
+        parent / f"{stem}.eng.srt",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
+
+
+def register_subtitle_file(sub_path: Path) -> str:
+    raw = sub_path.read_text(encoding="utf-8", errors="ignore")
+    vtt = raw if sub_path.suffix.lower() == ".vtt" else srt_to_vtt(raw)
+    token = uuid.uuid4().hex[:12]
+    with REGISTRY_LOCK:
+        if len(SUBTITLE_FILES) >= MAX_REGISTRY_ITEMS:
+            SUBTITLE_FILES.pop(next(iter(SUBTITLE_FILES)), None)
+        SUBTITLE_FILES[token] = vtt.encode("utf-8")
+    return token
+
+
+def generate_qr_svg(text: str) -> str:
+    """Return an inline SVG data URI for text using segno (or empty string if unavailable)."""
+    try:
+        import segno  # type: ignore
+
+        qr = segno.make(text, error="m")
+        buf = io.BytesIO()
+        qr.save(buf, kind="svg", scale=5, border=2, dark="#eef1f7", light="#10131a")
+        return "data:image/svg+xml;utf8," + urllib.parse.quote(buf.getvalue().decode("utf-8"))
+    except Exception:
+        return ""
+
+
+def get_primary_lan_ip() -> str:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("192.168.1.1", 80))
         return sock.getsockname()[0]
     except OSError:
         return "127.0.0.1"
@@ -430,6 +535,20 @@ class HlsRemuxManager:
         self._proc: subprocess.Popen[bytes] | None = None
         self._dir: Path | None = None
         self._log_fh: Any = None
+        self._mode: str = ""
+        self._encoder: str = ""
+        self._started_at: float = 0.0
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            running = self._proc is not None and self._proc.poll() is None
+            return {
+                "active": running,
+                "job_id": self._job_id if running else None,
+                "mode": self._mode if running else "",
+                "encoder": self._encoder if running else "",
+                "elapsed_s": int(time.time() - self._started_at) if running and self._started_at else 0,
+            }
 
     def stop_current(self) -> None:
         with self._lock:
@@ -488,6 +607,8 @@ class HlsRemuxManager:
         audio_input: str | None = None,
         headers: dict[str, str] | None = None,
         is_local: bool = False,
+        use_hw_encode: bool = False,
+        burn_subtitle_path: Path | None = None,
     ) -> str:
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
@@ -502,11 +623,32 @@ class HlsRemuxManager:
         if is_local:
             vcodec, acodec = probe_media_codecs(video_input)
 
-        # Roku natively handles H.264 + AAC in MPEG-TS HLS. Copy when already compatible; transcode otherwise.
-        if vcodec in {"h264", "avc1"} or (not is_local and not vcodec):
+        needs_reencode = bool(burn_subtitle_path) or not (
+            vcodec in {"h264", "avc1"} or (not is_local and not vcodec)
+        )
+        hw = detect_hw_encoder() if (use_hw_encode and needs_reencode and not burn_subtitle_path) else "libx264"
+
+        pre_args: list[str] = []
+        if not needs_reencode:
             v_args = ["-c:v", "copy"]
+            used_encoder = "copy"
+        elif hw == "h264_vaapi":
+            pre_args = ["-vaapi_device", "/dev/dri/renderD128"]
+            v_args = ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "23"]
+            used_encoder = "h264_vaapi"
+        elif hw == "h264_nvenc":
+            v_args = ["-c:v", "h264_nvenc", "-preset", "p4", "-pix_fmt", "yuv420p"]
+            used_encoder = "h264_nvenc"
+        elif hw == "h264_qsv":
+            v_args = ["-c:v", "h264_qsv", "-preset", "veryfast", "-pix_fmt", "nv12"]
+            used_encoder = "h264_qsv"
         else:
             v_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+            used_encoder = "libx264"
+
+        if burn_subtitle_path and burn_subtitle_path.is_file():
+            # Copy subtitle into temp dir with simple filename to avoid ffmpeg filter escaping issues
+            pass
 
         if acodec == "aac":
             a_args = ["-c:a", "copy"]
@@ -524,7 +666,12 @@ class HlsRemuxManager:
             seg_pattern = str(out_dir / "seg_%05d.ts")
             log_fh = (out_dir / "ffmpeg.log").open("wb")
 
-            cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y"]
+            if burn_subtitle_path and burn_subtitle_path.is_file():
+                sub_copy = out_dir / ("sub" + burn_subtitle_path.suffix.lower())
+                shutil.copyfile(burn_subtitle_path, sub_copy)
+                v_args = ["-vf", f"subtitles={sub_copy.name}"] + v_args
+
+            cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y"] + pre_args
             if header_lines:
                 cmd += ["-headers", header_lines]
             cmd += ["-i", video_input]
@@ -549,13 +696,16 @@ class HlsRemuxManager:
                 ]
             )
 
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log_fh)
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log_fh, cwd=str(out_dir))
             self._job_id = job_id
             self._proc = proc
             self._dir = out_dir
             self._log_fh = log_fh
+            self._mode = "local_hls" if is_local else "web_hls"
+            self._encoder = used_encoder
+            self._started_at = time.time()
 
-        # Wait until ffmpeg writes the playlist + first segment so Roku can start cleanly
+        # Wait until ffmpeg writes the playlist + first segment so TV can start cleanly
         deadline = time.monotonic() + 14.0
         while time.monotonic() < deadline:
             if playlist.is_file() and any(out_dir.glob("seg_*.ts")):
@@ -563,6 +713,16 @@ class HlsRemuxManager:
             if proc.poll() is not None:
                 err = self._read_recent_log(out_dir)
                 self.stop_current()
+                # If hardware encoder failed, retry cleanly once with software libx264
+                if use_hw_encode and used_encoder != "libx264":
+                    return self.start_job(
+                        video_input=video_input,
+                        audio_input=audio_input,
+                        headers=headers,
+                        is_local=is_local,
+                        use_hw_encode=False,
+                        burn_subtitle_path=burn_subtitle_path,
+                    )
                 raise RuntimeError(f"ffmpeg failed to remux stream: {err or 'unknown error'}")
             time.sleep(0.25)
 
@@ -572,11 +732,27 @@ class HlsRemuxManager:
         self.stop_current()
         raise RuntimeError("Timed out waiting for ffmpeg to prepare HLS stream.")
 
-    def start_live_capture(self) -> str:
+    def start_live_capture(self, use_hw_encode: bool = False) -> str:
         """Start an ffmpeg job reading WebM chunks from stdin and writing live HLS."""
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
             raise RuntimeError("ffmpeg is not installed, so live tab/screen casting is unavailable.")
+
+        hw = detect_hw_encoder() if use_hw_encode else "libx264"
+        pre_args: list[str] = []
+        if hw == "h264_vaapi":
+            pre_args = ["-vaapi_device", "/dev/dri/renderD128"]
+            v_args = ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "25", "-g", "48"]
+            used_encoder = "h264_vaapi"
+        elif hw == "h264_nvenc":
+            v_args = ["-c:v", "h264_nvenc", "-preset", "p2", "-tune", "ll", "-pix_fmt", "yuv420p", "-g", "48"]
+            used_encoder = "h264_nvenc"
+        else:
+            v_args = [
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-pix_fmt", "yuv420p", "-g", "48", "-keyint_min", "48",
+            ]
+            used_encoder = "libx264"
 
         with self._lock:
             self._stop_locked()
@@ -586,30 +762,21 @@ class HlsRemuxManager:
             seg_pattern = str(out_dir / "seg_%05d.ts")
             log_fh = (out_dir / "ffmpeg.log").open("wb")
 
-            cmd = [
-                ffmpeg_bin,
-                "-hide_banner",
-                "-loglevel", "warning",
-                "-y",
-                "-fflags", "+genpts",
-                "-i", "pipe:0",
-                "-c:v", "libx264",
-                "-preset", "ultrafast",
-                "-tune", "zerolatency",
-                "-pix_fmt", "yuv420p",
-                "-g", "48",
-                "-keyint_min", "48",
-                "-c:a", "aac",
-                "-b:a", "128k",
-                "-ac", "2",
-                "-ar", "44100",
-                "-f", "hls",
-                "-hls_time", "2",
-                "-hls_list_size", "6",
-                "-hls_flags", "delete_segments+independent_segments",
-                "-hls_segment_filename", seg_pattern,
-                str(playlist),
-            ]
+            cmd = (
+                [ffmpeg_bin, "-hide_banner", "-loglevel", "warning", "-y"]
+                + pre_args
+                + ["-fflags", "+genpts", "-i", "pipe:0"]
+                + v_args
+                + [
+                    "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "44100",
+                    "-f", "hls",
+                    "-hls_time", "2",
+                    "-hls_list_size", "6",
+                    "-hls_flags", "delete_segments+independent_segments",
+                    "-hls_segment_filename", seg_pattern,
+                    str(playlist),
+                ]
+            )
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.PIPE,
@@ -620,6 +787,9 @@ class HlsRemuxManager:
             self._proc = proc
             self._dir = out_dir
             self._log_fh = log_fh
+            self._mode = "live_capture"
+            self._encoder = used_encoder
+            self._started_at = time.time()
             return job_id
 
     def write_capture_chunk(self, job_id: str, chunk: bytes) -> bool:
@@ -696,8 +866,15 @@ def _extract_ytdlp_cli(page_url: str, format_selector: str) -> dict[str, Any]:
     return info
 
 
-def extract_with_ytdlp(page_url: str, quality_mode: str = "auto") -> dict[str, Any]:
-    format_selector = FORMAT_SELECTORS.get(quality_mode, FORMAT_SELECTORS["auto"])
+def extract_with_ytdlp(
+    page_url: str,
+    quality_mode: str = "auto",
+    format_id: str = "",
+) -> dict[str, Any]:
+    if format_id:
+        format_selector = f"{format_id}+bestaudio/{format_id}"
+    else:
+        format_selector = FORMAT_SELECTORS.get(quality_mode, FORMAT_SELECTORS["auto"])
     try:
         info = _extract_ytdlp_python(page_url, format_selector)
     except ImportError:
@@ -873,10 +1050,53 @@ def extract_with_playwright(page_url: str, timeout_s: float = 15.0) -> dict[str,
     }
 
 
+def list_available_formats(page_url: str) -> dict[str, Any]:
+    """Inspect available video qualities via yt-dlp without starting playback."""
+    validate_http_url(page_url)
+    try:
+        info = _extract_ytdlp_python(page_url, "best")
+    except ImportError:
+        info = _extract_ytdlp_cli(page_url, "best")
+
+    formats_out: list[dict[str, Any]] = []
+    seen_labels: set[str] = set()
+    for f in reversed(info.get("formats") or []):
+        fid = str(f.get("format_id") or "")
+        vcodec = str(f.get("vcodec") or "none")
+        acodec = str(f.get("acodec") or "none")
+        if not fid or vcodec == "none":
+            continue
+        height = f.get("height")
+        ext = str(f.get("ext") or "")
+        proto = str(f.get("protocol") or "")
+        res = f"{height}p" if height else str(f.get("resolution") or "video")
+        has_audio = acodec != "none"
+        tag = "HLS" if "m3u8" in proto else ext.upper()
+        audio_tag = "" if has_audio else " (video+auto audio)"
+        label = f"{res} {tag}{audio_tag} [{fid}]"
+        if label in seen_labels:
+            continue
+        seen_labels.add(label)
+        formats_out.append(
+            {
+                "id": fid,
+                "label": label,
+                "resolution": res,
+                "ext": ext,
+                "has_audio": has_audio,
+            }
+        )
+        if len(formats_out) >= 20:
+            break
+
+    return {"title": info.get("title") or "Untitled Video", "formats": formats_out}
+
+
 def extract_stream(
     page_url: str,
     extractor_mode: str = "auto",
     quality_mode: str = "auto",
+    format_id: str = "",
 ) -> dict[str, Any]:
     parsed = urllib.parse.urlparse(page_url.strip())
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -903,12 +1123,12 @@ def extract_stream(
         return extract_with_playwright(page_url)
 
     if extractor_mode == "ytdlp":
-        return extract_with_ytdlp(page_url, quality_mode=quality_mode)
+        return extract_with_ytdlp(page_url, quality_mode=quality_mode, format_id=format_id)
 
     # Auto mode: try yt-dlp first, then fall back to Streamlink
     errors: list[str] = []
     try:
-        return extract_with_ytdlp(page_url, quality_mode=quality_mode)
+        return extract_with_ytdlp(page_url, quality_mode=quality_mode, format_id=format_id)
     except Exception as exc:
         errors.append(f"yt-dlp: {exc}")
 
@@ -1006,6 +1226,7 @@ def list_local_directory(dir_str: str | None) -> dict[str, Any]:
                 folders.append({"name": entry.name, "path": str(entry)})
             elif entry.is_file() and entry.suffix.lower() in VIDEO_EXTENSIONS:
                 st = entry.stat()
+                sub = find_sidecar_subtitle(entry)
                 files.append(
                     {
                         "name": entry.name,
@@ -1013,6 +1234,7 @@ def list_local_directory(dir_str: str | None) -> dict[str, Any]:
                         "size_mb": round(st.st_size / (1024 * 1024), 1),
                         "ext": entry.suffix.lower().lstrip("."),
                         "needs_remux": entry.suffix.lower() not in DIRECT_ROKU_EXTENSIONS,
+                        "subtitle": str(sub) if sub else "",
                     }
                 )
         except OSError:
@@ -1208,9 +1430,36 @@ HTML_PAGE = """<!DOCTYPE html>
       gap: 8px;
     }
     .hint { font-size: 0.79rem; color: var(--muted); line-height: 1.45; }
+    .btn-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .pin-overlay {
+      position: fixed; inset: 0; background: rgba(10,12,18,0.92);
+      display: none; align-items: center; justify-content: center; z-index: 999; padding: 16px;
+    }
+    .pin-overlay.show { display: flex; }
+    .pin-box {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 20px; width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .qr-wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .qr-img { width: 148px; height: 148px; border-radius: 10px; border: 1px solid var(--border); background: #10131a; }
+    .encoder-bar {
+      display: none; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; border-radius: 9px; background: #1c2438; border: 1px solid #30446e;
+      font-size: 0.83rem; color: #b7d0ff;
+    }
+    .encoder-bar.show { display: flex; }
   </style>
 </head>
 <body>
+  <div id="pinOverlay" class="pin-overlay">
+    <div class="pin-box">
+      <h2 style="margin:0;font-size:1.1rem">Enter Phone Remote PIN</h2>
+      <div class="hint">Enter the 4-digit PIN shown on the host computer to unlock remote control.</div>
+      <input id="pinInput" type="password" inputmode="numeric" maxlength="12" placeholder="4-digit PIN" />
+      <button id="pinSubmitBtn" class="btn-primary" type="button">Unlock</button>
+      <div id="pinErr" class="hint" style="color:#ff9aa5"></div>
+    </div>
+  </div>
   <div class="container">
     <div>
       <h1>Universal LAN Stream Caster</h1>
@@ -1258,6 +1507,8 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="tab-btn" type="button" data-tab="capture">Cast Tab / Screen</button>
         <button class="tab-btn" type="button" data-tab="local">Local Files</button>
         <button class="tab-btn" type="button" data-tab="iptv">IPTV / M3U</button>
+        <button class="tab-btn" type="button" data-tab="queue">Queue / History</button>
+        <button class="tab-btn" type="button" data-tab="phone">Phone Remote</button>
       </div>
 
       <!-- TAB 1: WEB URL -->
@@ -1288,6 +1539,13 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         </div>
 
+        <div id="formatPickerWrap" style="display:none">
+          <label for="formatIdSelect">Specific Video Quality / Resolution</label>
+          <select id="formatIdSelect">
+            <option value="">Auto (Best Compatible)</option>
+          </select>
+        </div>
+
         <label class="checkbox-row">
           <input id="nativeApp" type="checkbox" checked />
           <span>Launch native Roku app when available (YouTube, Vimeo, Tubi)</span>
@@ -1295,6 +1553,10 @@ HTML_PAGE = """<!DOCTYPE html>
         <label class="checkbox-row">
           <input id="forceRemux" type="checkbox" />
           <span>Remux through ffmpeg to local HLS (fixes split audio/video or unsupported containers)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="useHwEncode" type="checkbox" />
+          <span id="hwEncodeLabel">Use GPU hardware encoding when transcoding (auto-fallback to CPU)</span>
         </label>
         <label class="checkbox-row">
           <input id="useProxy" type="checkbox" />
@@ -1309,6 +1571,9 @@ HTML_PAGE = """<!DOCTYPE html>
         <div class="row">
           <button id="castBtn" class="btn-primary" type="button">Extract &amp; Cast to Roku</button>
           <button id="extractBtn" class="btn-secondary" type="button">Extract Only</button>
+          <button id="formatsBtn" class="btn-secondary" type="button">Load Qualities</button>
+          <button id="webQueueBtn" class="btn-secondary" type="button">+ Queue</button>
+          <button id="webFavBtn" class="btn-secondary" type="button">&#9733; Favorite</button>
         </div>
       </div>
 
@@ -1349,6 +1614,10 @@ HTML_PAGE = """<!DOCTYPE html>
           <input id="localForceRemux" type="checkbox" />
           <span>Force ffmpeg HLS remux (MKV/WebM/AVI are remuxed automatically)</span>
         </label>
+        <label class="checkbox-row">
+          <input id="localSubtitles" type="checkbox" checked />
+          <span>Auto-load matching .srt / .vtt subtitles (native on Chromecast, burned-in on Roku/Apple TV/Fire TV)</span>
+        </label>
         <div id="localList" class="list-box">
           <div class="list-item"><span class="list-item-sub">Loading folder...</span></div>
         </div>
@@ -1378,6 +1647,40 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
       </div>
 
+      <!-- TAB 5: QUEUE, FAVORITES & HISTORY -->
+      <div id="tab-queue" class="tab-panel">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <label style="margin:0">Up Next Queue</label>
+          <div class="btn-group">
+            <button id="playNextBtn" class="btn-primary btn-sm" type="button">Play Next</button>
+            <button id="clearQueueBtn" class="btn-secondary btn-sm" type="button">Clear Queue</button>
+          </div>
+        </div>
+        <div id="queueList" class="list-box"></div>
+
+        <label style="margin:4px 0 0">Favorites</label>
+        <div id="favList" class="list-box"></div>
+
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <label style="margin:0">Recent History</label>
+          <button id="clearHistoryBtn" class="btn-secondary btn-sm" type="button">Clear History</button>
+        </div>
+        <div id="historyList" class="list-box"></div>
+      </div>
+
+      <!-- TAB 6: PHONE REMOTE (QR CODE + PIN) -->
+      <div id="tab-phone" class="tab-panel">
+        <div class="qr-wrap">
+          <img id="qrImg" class="qr-img" alt="Phone Remote QR Code" style="display:none" />
+          <div class="grow" style="display:flex;flex-direction:column;gap:8px">
+            <div style="font-weight:600">Control from Your Phone on the Couch</div>
+            <div id="phoneUrlText" class="stream-url"></div>
+            <div id="phonePinText" class="hint"></div>
+            <div id="phoneHintText" class="hint"></div>
+          </div>
+        </div>
+      </div>
+
       <div id="statusBox" class="status"></div>
 
       <div id="nowPlaying" class="now-playing">
@@ -1391,6 +1694,10 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
+      <div id="encoderBar" class="encoder-bar">
+        <span id="encoderText">ffmpeg active</span>
+        <button id="stopStreamBtn" class="btn-secondary btn-sm" type="button">Stop Stream</button>
+      </div>
       <label id="remoteLabel" style="margin:0">Roku Playback Controls</label>
       <div class="remote-grid">
         <button class="btn-secondary" type="button" data-key="Rev">&#9194; Rewind</button>
@@ -1438,9 +1745,34 @@ HTML_PAGE = """<!DOCTYPE html>
     const videoUrlInput = document.getElementById('videoUrl');
     const extractorModeSelect = document.getElementById('extractorMode');
     const qualityModeSelect = document.getElementById('qualityMode');
+    const formatPickerWrap = document.getElementById('formatPickerWrap');
+    const formatIdSelect = document.getElementById('formatIdSelect');
+    const formatsBtn = document.getElementById('formatsBtn');
+    const webQueueBtn = document.getElementById('webQueueBtn');
+    const webFavBtn = document.getElementById('webFavBtn');
     const nativeAppCheckbox = document.getElementById('nativeApp');
     const forceRemuxCheckbox = document.getElementById('forceRemux');
+    const useHwEncodeCheckbox = document.getElementById('useHwEncode');
+    const hwEncodeLabel = document.getElementById('hwEncodeLabel');
     const useProxyCheckbox = document.getElementById('useProxy');
+    const localSubtitles = document.getElementById('localSubtitles');
+    const encoderBar = document.getElementById('encoderBar');
+    const encoderText = document.getElementById('encoderText');
+    const stopStreamBtn = document.getElementById('stopStreamBtn');
+    const queueList = document.getElementById('queueList');
+    const favList = document.getElementById('favList');
+    const historyList = document.getElementById('historyList');
+    const playNextBtn = document.getElementById('playNextBtn');
+    const clearQueueBtn = document.getElementById('clearQueueBtn');
+    const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+    const qrImg = document.getElementById('qrImg');
+    const phoneUrlText = document.getElementById('phoneUrlText');
+    const phonePinText = document.getElementById('phonePinText');
+    const phoneHintText = document.getElementById('phoneHintText');
+    const pinOverlay = document.getElementById('pinOverlay');
+    const pinInput = document.getElementById('pinInput');
+    const pinSubmitBtn = document.getElementById('pinSubmitBtn');
+    const pinErr = document.getElementById('pinErr');
     const refererWrap = document.getElementById('refererWrap');
     const customRefererInput = document.getElementById('customReferer');
     const scanBtn = document.getElementById('scanBtn');
@@ -1546,6 +1878,8 @@ HTML_PAGE = """<!DOCTYPE html>
           localLoadedOnce = true;
           loadLocalDir('');
         }
+        if (btn.dataset.tab === 'queue') loadState();
+        if (btn.dataset.tab === 'phone') loadPhoneRemote();
       });
     });
 
@@ -1576,11 +1910,19 @@ HTML_PAGE = """<!DOCTYPE html>
     async function loadCapabilities() {
       try {
         const res = await fetch('/api/capabilities');
+        if (res.status === 401) {
+          pinOverlay.classList.add('show');
+          return;
+        }
         const caps = await res.json();
+        if (caps.hw_encoder && caps.hw_encoder !== 'libx264') {
+          hwEncodeLabel.textContent = `Use GPU hardware encoding (${caps.hw_encoder} detected — auto-fallback to CPU)`;
+        }
         const items = [
           ['yt-dlp', caps.yt_dlp],
           ['Streamlink', caps.streamlink],
           ['ffmpeg', caps.ffmpeg],
+          ['GPU: ' + (caps.hw_encoder || 'CPU'), caps.hw_encoder && caps.hw_encoder !== 'libx264'],
           ['Chromecast', caps.chromecast],
           ['Apple TV', caps.appletv],
           ['Fire TV ADB', caps.firetv_adb],
@@ -1650,8 +1992,10 @@ HTML_PAGE = """<!DOCTYPE html>
             url,
             extractor_mode: extractorModeSelect.value,
             quality_mode: qualityModeSelect.value,
+            format_id: formatIdSelect.value,
             native_app: activeDevice === 'roku' && nativeAppCheckbox.checked,
             force_remux: forceRemuxCheckbox.checked,
+            use_hw_encode: useHwEncodeCheckbox.checked,
             use_proxy: useProxyCheckbox.checked,
             referer: customRefererInput.value.trim(),
           }),
@@ -1724,10 +2068,16 @@ HTML_PAGE = """<!DOCTYPE html>
 
         for (const v of data.files) {
           const badge = v.needs_remux ? ' • auto ffmpeg HLS' : ' • direct';
-          const sub = `${v.size_mb} MB • ${v.ext.toUpperCase()}${badge}`;
-          localList.appendChild(
-            makeListRow('🎬 ' + v.name, sub, 'Cast', 'btn-primary btn-sm', () => castLocalFile(v.path, v.name))
-          );
+          const subTag = v.subtitle ? ' • CC' : '';
+          const sub = `${v.size_mb} MB • ${v.ext.toUpperCase()}${badge}${subTag}`;
+          const row = makeListRow('🎬 ' + v.name, sub, 'Cast', 'btn-primary btn-sm', () => castLocalFile(v.path, v.name));
+          const qBtn = document.createElement('button');
+          qBtn.className = 'btn-secondary btn-sm';
+          qBtn.type = 'button';
+          qBtn.textContent = '+ Queue';
+          qBtn.onclick = () => addToQueue(v.name, v.path, 'local');
+          row.insertBefore(qBtn, row.lastChild);
+          localList.appendChild(row);
         }
 
         if (!data.folders.length && !data.files.length) {
@@ -1751,6 +2101,8 @@ HTML_PAGE = """<!DOCTYPE html>
             ...target,
             path: filePath,
             force_remux: localForceRemux.checked,
+            use_hw_encode: useHwEncodeCheckbox.checked,
+            use_subtitles: localSubtitles.checked,
           }),
         });
         const data = await res.json();
@@ -1874,7 +2226,7 @@ HTML_PAGE = """<!DOCTYPE html>
         const startRes = await fetch('/api/capture/start', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(target),
+          body: JSON.stringify({ ...target, use_hw_encode: useHwEncodeCheckbox.checked }),
         });
         const startData = await startRes.json();
         if (!startRes.ok) throw new Error(startData.error || 'Could not start capture encoder');
@@ -1993,8 +2345,230 @@ HTML_PAGE = """<!DOCTYPE html>
       });
     });
 
+    // Quality / Resolution Picker
+    async function loadFormats() {
+      const url = videoUrlInput.value.trim();
+      if (!url) return setStatus('Paste a video URL first to load available qualities.', 'err');
+      formatsBtn.disabled = true;
+      setStatus('Checking available video qualities...', 'info');
+      try {
+        const res = await fetch('/api/formats', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not load formats');
+        formatIdSelect.innerHTML = '<option value="">Auto (Best Compatible)</option>';
+        for (const f of data.formats || []) {
+          const opt = document.createElement('option');
+          opt.value = f.id;
+          opt.textContent = f.label;
+          formatIdSelect.appendChild(opt);
+        }
+        formatPickerWrap.style.display = 'block';
+        setStatus(`Loaded ${(data.formats || []).length} quality option(s) for "${data.title}".`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      } finally {
+        formatsBtn.disabled = false;
+      }
+    }
+
+    // Queue, Favorites, History
+    function renderSimpleList(container, items, emptyText, buttonsBuilder) {
+      container.innerHTML = '';
+      if (!items || !items.length) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const span = document.createElement('span');
+        span.className = 'list-item-sub';
+        span.textContent = emptyText;
+        row.appendChild(span);
+        container.appendChild(row);
+        return;
+      }
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const main = document.createElement('div');
+        main.className = 'list-item-main';
+        const t = document.createElement('div');
+        t.className = 'list-item-title';
+        t.textContent = item.title || item.url;
+        const s = document.createElement('div');
+        s.className = 'list-item-sub';
+        s.textContent = item.url;
+        main.appendChild(t);
+        main.appendChild(s);
+        row.appendChild(main);
+        const grp = document.createElement('div');
+        grp.className = 'btn-group';
+        buttonsBuilder(item).forEach((b) => grp.appendChild(b));
+        row.appendChild(grp);
+        container.appendChild(row);
+      }
+    }
+
+    function mkBtn(text, cls, fn) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.textContent = text;
+      b.onclick = fn;
+      return b;
+    }
+
+    async function castSavedItem(item) {
+      if (item.kind === 'local') {
+        await castLocalFile(item.url, item.title);
+      } else {
+        videoUrlInput.value = item.url;
+        if (item.kind === 'direct') extractorModeSelect.value = 'direct';
+        await runCast(true);
+      }
+    }
+
+    function renderState(data) {
+      renderSimpleList(queueList, data.queue, 'Queue is empty. Add videos with "+ Queue".', (item) => [
+        mkBtn('Cast', 'btn-primary btn-sm', () => castSavedItem(item)),
+        mkBtn('✕', 'btn-secondary btn-sm', async () => {
+          const r = await fetch('/api/queue/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: item.id }) });
+          if (r.ok) renderState(await r.json());
+        }),
+      ]);
+      renderSimpleList(favList, data.favorites, 'No favorites yet. Click "★ Favorite" on any URL.', (item) => [
+        mkBtn('Cast', 'btn-primary btn-sm', () => castSavedItem(item)),
+        mkBtn('+ Q', 'btn-secondary btn-sm', () => addToQueue(item.title, item.url, item.kind)),
+        mkBtn('✕', 'btn-secondary btn-sm', async () => {
+          const r = await fetch('/api/favorites/remove', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: item.id }) });
+          if (r.ok) renderState(await r.json());
+        }),
+      ]);
+      renderSimpleList(historyList, data.history, 'No recent casts yet.', (item) => [
+        mkBtn('Cast', 'btn-primary btn-sm', () => castSavedItem(item)),
+        mkBtn('★', 'btn-secondary btn-sm', () => addFavorite(item.title, item.url, item.kind)),
+      ]);
+    }
+
+    async function loadState() {
+      try {
+        const res = await fetch('/api/state');
+        if (res.ok) renderState(await res.json());
+      } catch {}
+    }
+
+    async function addToQueue(title, url, kind = 'web') {
+      if (!url) return setStatus('Enter a URL first.', 'err');
+      const res = await fetch('/api/queue/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title || url, url, kind }),
+      });
+      if (res.ok) {
+        renderState(await res.json());
+        setStatus(`Added "${title || url}" to queue.`, 'ok');
+      }
+    }
+
+    async function addFavorite(title, url, kind = 'web') {
+      if (!url) return setStatus('Enter a URL first.', 'err');
+      const res = await fetch('/api/favorites/add', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title || url, url, kind }),
+      });
+      if (res.ok) {
+        renderState(await res.json());
+        setStatus(`Saved "${title || url}" to favorites.`, 'ok');
+      }
+    }
+
+    async function loadPhoneRemote() {
+      try {
+        const res = await fetch('/api/phone-remote');
+        if (!res.ok) return;
+        const data = await res.json();
+        phoneUrlText.textContent = data.lan_url;
+        if (data.qr_svg) {
+          qrImg.src = data.qr_svg;
+          qrImg.style.display = 'block';
+        }
+        if (data.allow_lan_ui) {
+          phonePinText.textContent = data.pin ? `Phone Remote PIN: ${data.pin}` : 'Phone Remote is enabled (no PIN).';
+          phoneHintText.textContent = 'Scan this QR code on your phone (connected to the same Wi-Fi) to open the remote.';
+        } else {
+          phonePinText.textContent = 'LAN Phone Remote is currently disabled for security.';
+          phoneHintText.textContent = 'To enable it, start the server with: python3 roku_caster.py --allow-lan-ui (auto-generates a 4-digit PIN).';
+        }
+      } catch {}
+    }
+
+    async function pollEncoderStatus() {
+      try {
+        const res = await fetch('/api/status');
+        if (!res.ok) return;
+        const st = await res.json();
+        if (st.active) {
+          encoderText.textContent = `ffmpeg active: ${st.mode} (${st.encoder}) • ${st.elapsed_s}s`;
+          encoderBar.classList.add('show');
+        } else {
+          encoderBar.classList.remove('show');
+        }
+      } catch {}
+    }
+
+    pinSubmitBtn.addEventListener('click', async () => {
+      pinErr.textContent = '';
+      const res = await fetch('/api/auth/pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pinInput.value.trim() }),
+      });
+      if (res.ok) {
+        pinOverlay.classList.remove('show');
+        loadCapabilities();
+        applyDeviceTab(activeDevice, true);
+      } else {
+        pinErr.textContent = 'Incorrect PIN. Check the PIN shown on your computer.';
+      }
+    });
+
+    formatsBtn.addEventListener('click', loadFormats);
+    webQueueBtn.addEventListener('click', () => addToQueue(videoUrlInput.value.trim(), videoUrlInput.value.trim(), extractorModeSelect.value === 'direct' ? 'direct' : 'web'));
+    webFavBtn.addEventListener('click', () => addFavorite(videoUrlInput.value.trim(), videoUrlInput.value.trim(), extractorModeSelect.value === 'direct' ? 'direct' : 'web'));
+    playNextBtn.addEventListener('click', async () => {
+      const target = getTargetPayload();
+      if (!target.target_ip) return setStatus('Select or enter a target device IP first.', 'err');
+      setStatus('Playing next item from queue...', 'info');
+      const res = await fetch('/api/queue/next', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...target, use_hw_encode: useHwEncodeCheckbox.checked, use_subtitles: localSubtitles.checked }),
+      });
+      const data = await res.json();
+      if (!res.ok) return setStatus(data.error || 'Queue error', 'err');
+      showMediaInfo(data);
+      setStatus(`Casting "${data.title}" from queue!`, 'ok');
+      loadState();
+    });
+    clearQueueBtn.addEventListener('click', async () => {
+      const r = await fetch('/api/queue/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (r.ok) renderState(await r.json());
+    });
+    clearHistoryBtn.addEventListener('click', async () => {
+      const r = await fetch('/api/history/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (r.ok) renderState(await r.json());
+    });
+    stopStreamBtn.addEventListener('click', async () => {
+      await fetch('/api/stream/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      encoderBar.classList.remove('show');
+      setStatus('Stopped active ffmpeg stream.', 'info');
+    });
+
     loadCapabilities();
     applyDeviceTab(activeDevice, true);
+    setInterval(pollEncoderStatus, 4000);
   </script>
 </body>
 </html>
@@ -2011,23 +2585,43 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         sys.stderr.write(f"[{self.log_date_time_string()}] {self.address_string()} - {format % args}\n")
 
-    def _is_control_client_allowed(self) -> bool:
-        if ALLOW_LAN_UI:
-            return True
+    def _is_loopback_client(self) -> bool:
         client_ip = (self.client_address[0] or "").strip()
         try:
             return ipaddress.ip_address(client_ip).is_loopback
         except ValueError:
             return False
 
-    def _require_control_access(self) -> bool:
-        if self._is_control_client_allowed():
+    def _has_valid_pin_cookie(self) -> bool:
+        if not LAN_PIN:
             return True
-        self._send_json(
-            403,
-            {"error": "Control API is restricted to localhost. Start with --allow-lan-ui to allow LAN control."},
-        )
-        return False
+        raw_cookie = self.headers.get("Cookie") or ""
+        if not raw_cookie:
+            return False
+        jar = SimpleCookie()
+        try:
+            jar.load(raw_cookie)
+        except Exception:
+            return False
+        morsel = jar.get("caster_auth")
+        return bool(morsel and morsel.value in AUTH_TOKENS)
+
+    def _is_control_client_allowed(self) -> bool:
+        if self._is_loopback_client():
+            return True
+        return ALLOW_LAN_UI
+
+    def _require_control_access(self, allow_unauthed_html: bool = False) -> bool:
+        if not self._is_control_client_allowed():
+            self._send_json(
+                403,
+                {"error": "Control API is restricted to localhost. Start with --allow-lan-ui to enable Phone Remote."},
+            )
+            return False
+        if not self._is_loopback_client() and LAN_PIN and not allow_unauthed_html and not self._has_valid_pin_cookie():
+            self._send_json(401, {"error": "PIN required", "pin_required": True})
+            return False
+        return True
 
     def _send_cors_headers(self) -> None:
         origin = (self.headers.get("Origin") or "").strip()
@@ -2085,11 +2679,14 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 self._handle_hls_file(parts[0], parts[1], head_only=False)
                 return
 
-        # Control UI and API endpoints are restricted to localhost by default
-        if not self._require_control_access():
+        if parsed.path.startswith("/sub/"):
+            token = parsed.path[len("/sub/") :].split("/")[0]
+            self._handle_subtitle_file(token, head_only=False)
             return
 
         if parsed.path in {"/", "/index.html"}:
+            if not self._require_control_access(allow_unauthed_html=True):
+                return
             body = HTML_PAGE.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2098,8 +2695,35 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        # Control API endpoints
+        if not self._require_control_access():
+            return
+
         if parsed.path == "/api/capabilities":
             self._send_json(200, get_capabilities())
+            return
+
+        if parsed.path == "/api/status":
+            self._send_json(200, HLS_MANAGER.status())
+            return
+
+        if parsed.path == "/api/state":
+            self._send_json(200, STATE_STORE.snapshot())
+            return
+
+        if parsed.path == "/api/phone-remote":
+            lan_ip = get_primary_lan_ip()
+            port = self.server.server_port  # type: ignore[attr-defined]
+            lan_url = f"http://{lan_ip}:{port}"
+            self._send_json(
+                200,
+                {
+                    "lan_url": lan_url,
+                    "allow_lan_ui": ALLOW_LAN_UI,
+                    "pin": LAN_PIN if self._is_loopback_client() else ("••••" if LAN_PIN else ""),
+                    "qr_svg": generate_qr_svg(lan_url),
+                },
+            )
             return
 
         if parsed.path == "/api/discover":
@@ -2140,9 +2764,36 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+
+        # PIN authentication endpoint (allowed for LAN clients before cookie is set)
+        if parsed.path == "/api/auth/pin":
+            if not self._is_control_client_allowed():
+                self._send_json(403, {"error": "LAN UI is disabled."})
+                return
+            try:
+                body = self._read_json_body()
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": "Invalid JSON body."})
+                return
+            entered = str(body.get("pin", "")).strip()
+            if LAN_PIN and not secrets.compare_digest(entered, LAN_PIN):
+                self._send_json(401, {"error": "Incorrect PIN."})
+                return
+            token = secrets.token_urlsafe(24)
+            AUTH_TOKENS.add(token)
+            payload = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self._send_cors_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", f"caster_auth={token}; HttpOnly; SameSite=Lax; Path=/")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
         if not self._require_control_access():
             return
-        parsed = urllib.parse.urlparse(self.path)
 
         # Raw binary WebM chunks for live browser tab/screen capture
         if parsed.path == "/api/capture/chunk":
@@ -2168,9 +2819,10 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/capture/start":
             target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
+            use_hw = bool(body.get("use_hw_encode", False))
             try:
                 target_ip = validate_ip(target_ip)
-                job_id = HLS_MANAGER.start_live_capture()
+                job_id = HLS_MANAGER.start_live_capture(use_hw_encode=use_hw)
                 local_ip = get_local_ip_for_target(target_ip)
                 port = self.server.server_port  # type: ignore[attr-defined]
                 hls_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
@@ -2211,9 +2863,76 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
             return
 
-        if parsed.path == "/api/capture/stop":
+        if parsed.path in {"/api/capture/stop", "/api/stream/stop"}:
             HLS_MANAGER.stop_current()
             self._send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/formats":
+            page_url = str(body.get("url", "")).strip()
+            try:
+                self._send_json(200, list_available_formats(page_url))
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/favorites/add":
+            title = str(body.get("title", "")).strip()
+            url = str(body.get("url", "")).strip()
+            kind = str(body.get("kind", "web")).strip()
+            if not url:
+                self._send_json(400, {"error": "URL or path is required."})
+                return
+            STATE_STORE.add_favorite(title=title or url, url=url, kind=kind)
+            self._send_json(200, STATE_STORE.snapshot())
+            return
+
+        if parsed.path == "/api/favorites/remove":
+            STATE_STORE.remove_favorite(str(body.get("id", "")).strip())
+            self._send_json(200, STATE_STORE.snapshot())
+            return
+
+        if parsed.path == "/api/queue/add":
+            title = str(body.get("title", "")).strip()
+            url = str(body.get("url", "")).strip()
+            kind = str(body.get("kind", "web")).strip()
+            if not url:
+                self._send_json(400, {"error": "URL or path is required."})
+                return
+            STATE_STORE.add_queue(title=title or url, url=url, kind=kind)
+            self._send_json(200, STATE_STORE.snapshot())
+            return
+
+        if parsed.path == "/api/queue/remove":
+            STATE_STORE.remove_queue(str(body.get("id", "")).strip())
+            self._send_json(200, STATE_STORE.snapshot())
+            return
+
+        if parsed.path == "/api/queue/clear":
+            STATE_STORE.clear_queue()
+            self._send_json(200, STATE_STORE.snapshot())
+            return
+
+        if parsed.path == "/api/queue/next":
+            nxt = STATE_STORE.pop_queue()
+            if not nxt:
+                self._send_json(400, {"error": "Queue is empty."})
+                return
+            merged = dict(body)
+            if nxt.get("kind") == "local":
+                merged["path"] = nxt["url"]
+                self._handle_local_cast(merged)
+            else:
+                merged["url"] = nxt["url"]
+                merged["title_override"] = nxt.get("title", "")
+                if nxt.get("kind") == "direct":
+                    merged["extractor_mode"] = "direct"
+                self._handle_extract_or_cast(merged, do_cast=True)
+            return
+
+        if parsed.path == "/api/history/clear":
+            STATE_STORE.clear_history()
+            self._send_json(200, STATE_STORE.snapshot())
             return
 
         if parsed.path == "/api/extract":
@@ -2258,8 +2977,10 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         firetv_mode = str(body.get("firetv_mode", "adb")).strip().lower()
         extractor_mode = str(body.get("extractor_mode", "auto")).strip()
         quality_mode = str(body.get("quality_mode", "auto")).strip()
+        format_id = str(body.get("format_id", "")).strip()
         native_app = bool(body.get("native_app", True))
         force_remux = bool(body.get("force_remux", False))
+        use_hw_encode = bool(body.get("use_hw_encode", False))
         use_proxy = bool(body.get("use_proxy", False))
         custom_referer = str(body.get("referer", "")).strip()
         extra_headers = body.get("extra_headers") if isinstance(body.get("extra_headers"), dict) else {}
@@ -2271,6 +2992,13 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 native_info = backends.detect_native_roku_app(page_url)
                 if native_info:
                     backends.launch_native_roku_app(roku_ip=target_ip, app_info=native_info)
+                    STATE_STORE.add_history(
+                        title=native_info["title"],
+                        url=page_url,
+                        kind="web",
+                        device_type=device_type,
+                        source=f"Roku {native_info['app_name']}",
+                    )
                     self._send_json(
                         200,
                         {
@@ -2287,7 +3015,12 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-            info = extract_stream(page_url, extractor_mode=extractor_mode, quality_mode=quality_mode)
+            info = extract_stream(
+                page_url,
+                extractor_mode=extractor_mode,
+                quality_mode=quality_mode,
+                format_id=format_id,
+            )
             if title_override:
                 info["title"] = title_override
             if extra_headers:
@@ -2308,6 +3041,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     audio_input=info.get("audio_url"),
                     headers=info.get("http_headers"),
                     is_local=False,
+                    use_hw_encode=use_hw_encode,
                 )
                 local_ip = get_local_ip_for_target(target_ip)
                 port = self.server.server_port  # type: ignore[attr-defined]
@@ -2331,6 +3065,13 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     title=info["title"],
                     video_format=video_format,
                     firetv_mode=firetv_mode,
+                )
+                STATE_STORE.add_history(
+                    title=info["title"],
+                    url=page_url,
+                    kind="direct" if extractor_mode == "direct" else "web",
+                    device_type=device_type,
+                    source=info.get("source", ""),
                 )
 
             self._send_json(
@@ -2356,6 +3097,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
         firetv_mode = str(body.get("firetv_mode", "adb")).strip().lower()
         force_remux = bool(body.get("force_remux", False))
+        use_hw_encode = bool(body.get("use_hw_encode", False))
+        use_subtitles = bool(body.get("use_subtitles", True))
 
         try:
             target_ip = validate_ip(target_ip)
@@ -2365,10 +3108,27 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
             local_ip = get_local_ip_for_target(target_ip)
             port = self.server.server_port  # type: ignore[attr-defined]
-            needs_remux = force_remux or (path.suffix.lower() not in DIRECT_ROKU_EXTENSIONS)
+            sub_path = find_sidecar_subtitle(path) if use_subtitles else None
+            sub_url: str | None = None
+            burn_sub: Path | None = None
+
+            if sub_path:
+                if device_type == "chromecast":
+                    sub_tok = register_subtitle_file(sub_path)
+                    sub_url = f"http://{local_ip}:{port}/sub/{sub_tok}/sub.vtt"
+                else:
+                    # Burn subtitles into HLS for Roku / Apple TV / Fire TV
+                    burn_sub = sub_path
+
+            needs_remux = force_remux or bool(burn_sub) or (path.suffix.lower() not in DIRECT_ROKU_EXTENSIONS)
 
             if needs_remux:
-                job_id = HLS_MANAGER.start_job(video_input=str(path), is_local=True)
+                job_id = HLS_MANAGER.start_job(
+                    video_input=str(path),
+                    is_local=True,
+                    use_hw_encode=use_hw_encode,
+                    burn_subtitle_path=burn_sub,
+                )
                 cast_url = f"http://{local_ip}:{port}/hls/{job_id}/index.m3u8"
                 video_format = "hls"
             else:
@@ -2384,6 +3144,14 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 title=path.stem,
                 video_format=video_format,
                 firetv_mode=firetv_mode,
+                subtitle_url=sub_url,
+            )
+            STATE_STORE.add_history(
+                title=path.name,
+                url=str(path),
+                kind="local",
+                device_type=device_type,
+                source="Local File",
             )
 
             self._send_json(
@@ -2476,6 +3244,23 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                     break
                 remaining -= len(chunk)
 
+    def _handle_subtitle_file(self, token: str, head_only: bool = False) -> None:
+        with REGISTRY_LOCK:
+            data = SUBTITLE_FILES.get(token)
+        if data is None:
+            self.send_error(404, "Subtitle not found or expired")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/vtt; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def _handle_hls_file(self, job_id: str, filename: str, head_only: bool = False) -> None:
         target = HLS_MANAGER.get_file(job_id, filename)
         if not target:
@@ -2555,15 +3340,27 @@ def main() -> None:
     parser.add_argument(
         "--allow-lan-ui",
         action="store_true",
-        help="Allow other devices on your LAN to access the web UI and control API (default: localhost only).",
+        help="Allow other devices on your LAN (e.g. Phone Remote) to access the web UI and control API.",
+    )
+    parser.add_argument(
+        "--pin",
+        default="",
+        help="Optional 4-digit PIN to protect LAN UI access (auto-generated when --allow-lan-ui is set without --pin).",
     )
     args = parser.parse_args()
 
-    global ALLOW_LAN_UI
+    global ALLOW_LAN_UI, LAN_PIN
     ALLOW_LAN_UI = bool(args.allow_lan_ui)
+    if args.pin.strip():
+        LAN_PIN = args.pin.strip()
+    elif ALLOW_LAN_UI:
+        LAN_PIN = f"{secrets.randbelow(10000):04d}"
 
     server = ThreadingHTTPServer((args.host, args.port), RokuCasterHandler)
-    print(f"Roku Stream Caster running at http://localhost:{args.port}")
+    print(f"Universal LAN Stream Caster running at http://localhost:{args.port}")
+    if ALLOW_LAN_UI:
+        lan_ip = get_primary_lan_ip()
+        print(f"Phone Remote enabled at http://{lan_ip}:{args.port} (PIN: {LAN_PIN})")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

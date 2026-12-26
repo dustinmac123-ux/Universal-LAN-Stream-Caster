@@ -21,16 +21,21 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
 
 ### Supported Video Sources
 - **Web URL / Live (`yt-dlp` & `streamlink`):**
-  - **`yt-dlp`** extracts streams from 1,000+ VOD websites (Internet Archive, Vimeo, Reddit, Twitch VODs, etc.).
+  - **`yt-dlp`** extracts streams from 1,000+ VOD websites (Internet Archive, Vimeo, Reddit, Twitch VODs, etc.), with a **Quality / Resolution Picker** (`Load Qualities`).
   - **`streamlink`** handles live broadcasts (Twitch, Kick, YouTube Live, public TV/news streams) and acts as an automatic fallback in **Auto** mode.
   - **Direct Stream URLs:** Cast raw `.mp4` or `.m3u8` URLs directly with optional `Referer` forwarding and a local HTTP proxy.
   - **Optional Playwright Browser Sniffer:** Detects `.m3u8` / `.mp4` streams on JS-rendered HTML5 players when Playwright is installed.
 - **Cast Tab / Screen (Live Browser Capture):**
-  - Captures *any* non-DRM browser tab or screen (video + audio) directly from the web UI and encodes it on the fly via `ffmpeg` into a live HLS feed for your TV.
-- **Local Files:**
+  - Captures *any* non-DRM browser tab or screen (video + audio) directly from the web UI and encodes it on the fly via `ffmpeg` (with optional **GPU hardware encoding**: VAAPI / NVENC / QSV) into a live HLS feed for your TV.
+- **Local Files & Subtitles:**
   - Browse folders on your computer and cast `.mp4`, `.m4v`, and `.mov` files directly with HTTP `Range` seeking, or automatically remux `.mkv`, `.webm`, `.avi`, `.flv`, and `.wmv` via `ffmpeg` to live HLS.
+  - Automatically detects matching `.srt` / `.vtt` subtitle files (`.srt` converted to WebVTT natively for Chromecast, or burned in via `ffmpeg` for Roku/Apple TV/Fire TV).
 - **IPTV / `.m3u` Playlists:**
   - Load an `.m3u` / `.m3u8` playlist URL or paste raw M3U text, search by channel name or group, and cast in one click.
+- **Queue, Favorites & History:**
+  - Persistent **Up Next Queue** (with **Play Next**), **Favorites**, and **Recent History** saved locally in `~/.config/universal-lan-caster/state.json`.
+- **Phone Remote (QR Code + 4-Digit PIN):**
+  - Start with `--allow-lan-ui` (auto-generates a 4-digit PIN, or set your own with `--pin 1234`) and scan the **QR code** in the **Phone Remote** tab to control casting from your phone on the couch.
 - **Companion Browser Extensions (`extension/` for Chrome/Chromium & `extension-firefox/` for Firefox):**
   - Detects `.m3u8` and `.mp4` streams playing in your active browser tab (along with `Referer` / `Origin` / `User-Agent` headers) and casts them to your chosen device (Roku, Chromecast, Apple TV, or Fire TV) in one click.
 
@@ -40,19 +45,15 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
 
 ```text
 roku-caster/
-├── roku_caster.py        # Main local web server, UI, extractors, proxy, and ffmpeg HLS manager
+├── roku_caster.py        # Main local web server, UI, extractors, proxy, subtitles & ffmpeg HLS manager
 ├── device_backends.py    # Multi-device discovery, casting, and remote control backends
-├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv)
+├── state_store.py        # Persistent JSON store for Queue, Favorites, and History
+├── start.sh / start.bat  # One-click launchers for Linux/macOS and Windows
+├── install-desktop.sh    # Linux / Steam Deck desktop shortcut & systemd --user auto-start installer
+├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv, segno)
 ├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
-│   ├── manifest.json
-│   ├── background.js
-│   ├── popup.html
-│   └── popup.js
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
-│   ├── manifest.json
-│   ├── background.js
-│   ├── popup.html
-│   └── popup.js
+├── LICENSE               # MIT License
 └── README.md
 ```
 
@@ -70,16 +71,24 @@ roku-caster/
 
 ## Installation & Quick Start
 
+### One-Click Launch (Recommended)
 ```bash
 git clone https://github.com/dustinmac123-ux/roku-caster.git
 cd roku-caster
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python3 roku_caster.py
+./start.sh              # Linux / Steam Deck / macOS (or double-click start.bat on Windows)
+```
+`start.sh` / `start.bat` automatically creates `.venv`, installs dependencies, starts the server, and opens **http://localhost:8088** in your browser.
+
+To also enable **Phone Remote (QR code + PIN)** on your home Wi-Fi:
+```bash
+./start.sh --allow-lan-ui
 ```
 
-Open **http://localhost:8088** in your browser.
+To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in the background on login):
+```bash
+./install-desktop.sh            # App menu shortcut only
+./install-desktop.sh --service  # App menu shortcut + systemd --user background service
+```
 
 ### Optional: Install the Companion Browser Extension
 
@@ -117,11 +126,12 @@ playwright install chromium
 
 ### CLI Options
 ```bash
-python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui]
+python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui] [--pin 1234]
 ```
-- `--host`: Interface to bind to (default `0.0.0.0` so your TV/streaming device can fetch local media, HLS, and proxy streams).
+- `--host`: Interface to bind to (default `0.0.0.0` so your TV/streaming device can fetch local media, HLS, subtitles, and proxy streams).
 - `--port`: Port for the local server (default `8088`).
-- `--allow-lan-ui`: Optional flag to allow other devices on your LAN to open the web UI and control API (disabled by default for security).
+- `--allow-lan-ui`: Enables the **Phone Remote** on your LAN (auto-generates a 4-digit PIN unless `--pin` is provided).
+- `--pin`: Custom PIN to protect Phone Remote LAN access.
 
 ---
 
@@ -148,6 +158,10 @@ python3 roku_caster.py [--host 0.0.0.0] [--port 8088] [--allow-lan-ui]
 - **Do not expose this server to the public internet.** It is designed strictly for trusted home/local networks.
 
 ---
+
+## License
+
+Licensed under the [MIT License](LICENSE).
 
 ## Disclaimer & Liability Notice
 
