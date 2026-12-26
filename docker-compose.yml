@@ -1,0 +1,19 @@
+services:
+  universal-lan-caster:
+    build: .
+    container_name: universal-lan-caster
+    restart: unless-stopped
+    # Host networking is required on Linux / Raspberry Pi for SSDP & mDNS TV discovery
+    network_mode: host
+    volumes:
+      - ./data:/data
+      # Optional: mount your local movies/shows folder read-only for the Media Library
+      # - /mnt/usb/videos:/media:ro
+    # Optional: pass a fixed PIN by overriding command:
+    # command: ["--host", "0.0.0.0", "--port", "8088", "--allow-lan-ui", "--https", "--pin", "1234"]
+    # Optional: uncomment on Raspberry Pi 3/4 for V4L2 hardware H.264 encoding:
+    # devices:
+    #   - /dev/video11:/dev/video11
+    # Optional: uncomment on Intel/AMD Linux hosts for VAAPI hardware H.264 encoding:
+    # devices:
+    #   - /dev/dri:/dev/dri

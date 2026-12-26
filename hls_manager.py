@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,7 +25,7 @@ HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 
 
 def detect_hw_encoder() -> str:
-    """Detect available hardware H.264 encoder (nvenc, vaapi, qsv), else 'libx264'."""
+    """Detect available hardware H.264 encoder across Linux, Raspberry Pi/ARM, macOS, and Windows."""
     global HW_ENCODER_CACHE
     if HW_ENCODER_CACHE is not None:
         return HW_ENCODER_CACHE
@@ -39,14 +40,31 @@ def detect_hw_encoder() -> str:
             text=True,
             timeout=5,
         )
-        if "h264_nvenc" in out and Path("/dev/nvidia0").exists():
-            HW_ENCODER_CACHE = "h264_nvenc"
-        elif "h264_vaapi" in out and Path("/dev/dri/renderD128").exists():
-            HW_ENCODER_CACHE = "h264_vaapi"
-        elif "h264_qsv" in out and Path("/dev/dri/renderD128").exists():
-            HW_ENCODER_CACHE = "h264_qsv"
+        if sys.platform == "darwin":
+            if "h264_videotoolbox" in out:
+                HW_ENCODER_CACHE = "h264_videotoolbox"
+            else:
+                HW_ENCODER_CACHE = "libx264"
+        elif sys.platform == "win32":
+            if "h264_nvenc" in out:
+                HW_ENCODER_CACHE = "h264_nvenc"
+            elif "h264_amf" in out:
+                HW_ENCODER_CACHE = "h264_amf"
+            elif "h264_qsv" in out:
+                HW_ENCODER_CACHE = "h264_qsv"
+            else:
+                HW_ENCODER_CACHE = "libx264"
         else:
-            HW_ENCODER_CACHE = "libx264"
+            if "h264_nvenc" in out and Path("/dev/nvidia0").exists():
+                HW_ENCODER_CACHE = "h264_nvenc"
+            elif "h264_vaapi" in out and Path("/dev/dri/renderD128").exists():
+                HW_ENCODER_CACHE = "h264_vaapi"
+            elif "h264_qsv" in out and Path("/dev/dri/renderD128").exists():
+                HW_ENCODER_CACHE = "h264_qsv"
+            elif "h264_v4l2m2m" in out and Path("/dev/video11").exists():
+                HW_ENCODER_CACHE = "h264_v4l2m2m"
+            else:
+                HW_ENCODER_CACHE = "libx264"
     except Exception:
         HW_ENCODER_CACHE = "libx264"
     return HW_ENCODER_CACHE
@@ -230,6 +248,15 @@ class HlsRemuxManager:
         elif hw == "h264_qsv":
             v_args = ["-c:v", "h264_qsv", "-preset", "veryfast", "-pix_fmt", "nv12"]
             used_encoder = "h264_qsv"
+        elif hw == "h264_videotoolbox":
+            v_args = ["-c:v", "h264_videotoolbox", "-b:v", "5000k", "-pix_fmt", "yuv420p"]
+            used_encoder = "h264_videotoolbox"
+        elif hw == "h264_amf":
+            v_args = ["-c:v", "h264_amf", "-quality", "speed", "-pix_fmt", "yuv420p"]
+            used_encoder = "h264_amf"
+        elif hw == "h264_v4l2m2m":
+            v_args = ["-c:v", "h264_v4l2m2m", "-b:v", "4000k", "-num_output_buffers", "32", "-num_capture_buffers", "16", "-pix_fmt", "yuv420p"]
+            used_encoder = "h264_v4l2m2m"
         else:
             v_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
             used_encoder = "libx264"
@@ -331,6 +358,15 @@ class HlsRemuxManager:
         elif hw == "h264_nvenc":
             v_args = ["-c:v", "h264_nvenc", "-preset", "p2", "-tune", "ll", "-pix_fmt", "yuv420p", "-g", "48"]
             used_encoder = "h264_nvenc"
+        elif hw == "h264_videotoolbox":
+            v_args = ["-c:v", "h264_videotoolbox", "-realtime", "1", "-b:v", "4500k", "-pix_fmt", "yuv420p", "-g", "48"]
+            used_encoder = "h264_videotoolbox"
+        elif hw == "h264_amf":
+            v_args = ["-c:v", "h264_amf", "-quality", "speed", "-usage", "ultralowlatency", "-pix_fmt", "yuv420p", "-g", "48"]
+            used_encoder = "h264_amf"
+        elif hw == "h264_v4l2m2m":
+            v_args = ["-c:v", "h264_v4l2m2m", "-b:v", "3500k", "-pix_fmt", "yuv420p", "-g", "48"]
+            used_encoder = "h264_v4l2m2m"
         else:
             v_args = [
                 "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",

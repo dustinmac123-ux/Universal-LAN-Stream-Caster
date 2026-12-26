@@ -167,6 +167,46 @@ class HlsManagerAndSanitizerTests(unittest.TestCase):
         sl_cmd = mock_run.call_args[0][0]
         self.assertEqual(sl_cmd[-3:], ["--", "https://example.com/live", "best"])
 
+    def test_detect_hw_encoder_cross_platform(self) -> None:
+        from unittest import mock
+        import hls_manager
+
+        orig_cache = hls_manager.HW_ENCODER_CACHE
+        try:
+            # macOS Apple Silicon / Intel VideoToolbox
+            hls_manager.HW_ENCODER_CACHE = None
+            with mock.patch("hls_manager.shutil.which", return_value="/usr/bin/ffmpeg"), mock.patch(
+                "hls_manager.sys.platform", "darwin"
+            ), mock.patch("hls_manager.subprocess.check_output", return_value=" V..... h264_videotoolbox\n"):
+                self.assertEqual(hls_manager.detect_hw_encoder(), "h264_videotoolbox")
+
+            # Windows AMD AMF
+            hls_manager.HW_ENCODER_CACHE = None
+            with mock.patch("hls_manager.shutil.which", return_value="C:\\ffmpeg.exe"), mock.patch(
+                "hls_manager.sys.platform", "win32"
+            ), mock.patch("hls_manager.subprocess.check_output", return_value=" V..... h264_amf\n"):
+                self.assertEqual(hls_manager.detect_hw_encoder(), "h264_amf")
+
+            # Raspberry Pi / ARM Linux V4L2 M2M (/dev/video11)
+            hls_manager.HW_ENCODER_CACHE = None
+            with mock.patch("hls_manager.shutil.which", return_value="/usr/bin/ffmpeg"), mock.patch(
+                "hls_manager.sys.platform", "linux"
+            ), mock.patch(
+                "hls_manager.subprocess.check_output", return_value=" V..... h264_v4l2m2m\n"
+            ), mock.patch(
+                "hls_manager.Path.exists", side_effect=lambda self_p: str(self_p) == "/dev/video11", autospec=True
+            ):
+                self.assertEqual(hls_manager.detect_hw_encoder(), "h264_v4l2m2m")
+
+            # Fallback to software libx264
+            hls_manager.HW_ENCODER_CACHE = None
+            with mock.patch("hls_manager.shutil.which", return_value="/usr/bin/ffmpeg"), mock.patch(
+                "hls_manager.sys.platform", "linux"
+            ), mock.patch("hls_manager.subprocess.check_output", return_value=" V..... libx264\n"):
+                self.assertEqual(hls_manager.detect_hw_encoder(), "libx264")
+        finally:
+            hls_manager.HW_ENCODER_CACHE = orig_cache
+
 
 class DeviceBackendsTests(unittest.TestCase):
     def test_validate_lan_ip(self) -> None:

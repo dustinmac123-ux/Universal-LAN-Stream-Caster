@@ -1,0 +1,12 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+android-app
+ios-app
+assets
+tests
+.github
+data
+*.log

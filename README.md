@@ -38,7 +38,7 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
   - **Direct Stream URLs:** Cast raw `.mp4` or `.m3u8` URLs directly with optional `Referer` forwarding and a local HTTP proxy.
   - **Optional Playwright Browser Sniffer:** Detects `.m3u8` / `.mp4` streams on JS-rendered HTML5 players when Playwright is installed.
 - **Cast Tab / Screen (Live Browser Capture):**
-  - Captures *any* non-DRM browser tab or screen (video + audio) directly from the web UI and encodes it on the fly via `ffmpeg` (with optional **GPU hardware encoding**: VAAPI / NVENC / QSV) into a live HLS feed for your TV.
+  - Captures *any* non-DRM browser tab or screen (video + audio) directly from the web UI and encodes it on the fly via `ffmpeg` (with automatic **GPU hardware encoding**: VAAPI / NVENC / QSV on Linux, VideoToolbox on macOS, NVENC / AMF / QSV on Windows, and V4L2 M2M `h264_v4l2m2m` on Raspberry Pi) into a live HLS feed for your TV.
 - **Local Media Library, Scanner & Menu System:**
   - Choose which folders to scan (**Scan Folders** sub-tab) with one-click quick-add chips for `Videos`, `Downloads`, `Movies`, `Desktop`, and auto-detected external drives / Steam Deck SD cards, or add any custom folder path.
   - Recursive **Scan Media** indexer builds a searchable local library with **All / Movies / TV Shows / Recent / With Subtitles** category menu filters, folder filter, and sorting (`Name A–Z`, `Newest`, `Largest`).
@@ -77,12 +77,15 @@ Universal-LAN-Stream-Caster/
 ├── ios-app/              # Native Swift + SwiftUI iPhone/iOS companion app
 ├── start.sh / start.bat  # One-click launchers for Linux/macOS and Windows
 ├── install-desktop.sh    # Linux / Steam Deck desktop shortcut & systemd --user auto-start installer
+├── install-pi.sh         # Raspberry Pi / ARM headless appliance installer (apt + .venv + systemd)
+├── Dockerfile            # Multi-arch container image (linux/amd64, linux/arm64, linux/arm/v7)
+├── docker-compose.yml    # Ready-to-run host-network Docker Compose stack for Pi, NAS & homelabs
 ├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv, segno)
 ├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
 ├── .github/workflows/    # GitHub Actions CI (Python 3.11 & 3.12 + Lua + OpenSSL tests)
-├── tests/                # Automated security, core module, HTTPS & extension unit tests (57 tests)
+├── tests/                # Automated security, core module, HTTPS & extension unit tests (58 tests)
 ├── CONTRIBUTING.md       # Contributor setup, testing & PR guidelines
 ├── LICENSE               # MIT License
 └── README.md
@@ -121,6 +124,21 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 ./install-desktop.sh            # App menu shortcut only
 ./install-desktop.sh --service  # App menu shortcut + systemd --user background service
 ```
+
+### Raspberry Pi & ARM Linux (24/7 Headless Casting Hub)
+Universal LAN Stream Caster runs natively on **Raspberry Pi OS (64-bit / 32-bit)** and other `arm64` / `armv7l` SBCs (with automatic `h264_v4l2m2m` hardware encoding on Pi 3/4 and fast multi-core `libx264` on Pi 5):
+```bash
+git clone https://github.com/dustinmac123-ux/Universal-LAN-Stream-Caster.git
+cd Universal-LAN-Stream-Caster
+./install-pi.sh                 # Installs ffmpeg/deps, .venv, and enables systemd service with --allow-lan-ui --https
+./install-pi.sh --pin 1234      # Optional: set a fixed PIN instead of a random startup PIN
+```
+
+### Docker / Docker Compose (Multi-Arch: x86_64, ARM64, Raspberry Pi, NAS)
+```bash
+docker compose up -d --build
+```
+*(Uses `network_mode: host` so SSDP and mDNS TV auto-discovery work on your LAN, runs as a non-root user, and persists Queue/Favorites/Library/TLS certs in `./data`.)*
 
 ### Mobile Apps (Android & iPhone)
 
@@ -241,7 +259,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Path traversal, archive, & mobile TLS safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` and Android/iOS `.zip` packaging skips symlinks, hidden dotfiles, and build directories; native Android and iOS clients restrict self-signed TLS trust strictly to RFC 1918 private LAN and link-local IP ranges; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security, core module, HTTPS, and extension test suite (57 tests — also run automatically on every push and pull request via GitHub Actions CI):
+Run the automated security, core module, HTTPS, and extension test suite (58 tests — also run automatically on every push and pull request via GitHub Actions CI):
 ```bash
 python3 -m unittest discover -s tests -v
 ```
