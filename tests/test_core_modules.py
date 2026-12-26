@@ -207,6 +207,29 @@ class HlsManagerAndSanitizerTests(unittest.TestCase):
         finally:
             hls_manager.HW_ENCODER_CACHE = orig_cache
 
+    def test_parse_m3u_playlist_sanitizes_urls_logos_and_resets_meta(self) -> None:
+        m3u = (
+            '#EXTM3U\n'
+            '#EXTINF:-1 tvg-logo="javascript:alert(1)" group-title="Bad",Evil Entry\n'
+            'file:///etc/passwd\n'
+            'https://streams.example/bare.m3u8\n'
+            '#EXTINF:-1 tvg-logo="javascript:alert(2)" group-title="Live",Good Channel\n'
+            'https://streams.example/good.m3u8\n'
+            '#EXTINF:-1 tvg-logo="https://img.example/logo.png" group-title="News",News HD\n'
+            'https://streams.example/news.m3u8\n'
+        )
+        chans = caster.parse_m3u_playlist(m3u)
+        self.assertEqual(len(chans), 3)
+        # Bare URL after rejected file:// entry must NOT inherit stale Evil Entry metadata
+        self.assertEqual(chans[0]["name"], "bare.m3u8")
+        self.assertEqual(chans[0]["group"], "")
+        self.assertEqual(chans[0]["logo"], "")
+        # Unsafe javascript: logo stripped while channel stays valid
+        self.assertEqual(chans[1]["name"], "Good Channel")
+        self.assertEqual(chans[1]["logo"], "")
+        # Safe https:// logo preserved
+        self.assertEqual(chans[2]["logo"], "https://img.example/logo.png")
+
 
 class DeviceBackendsTests(unittest.TestCase):
     def test_validate_lan_ip(self) -> None:

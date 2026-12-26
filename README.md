@@ -85,7 +85,7 @@ Universal-LAN-Stream-Caster/
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
 ├── .github/workflows/    # GitHub Actions CI (Python 3.11 & 3.12 + Lua + OpenSSL tests)
-├── tests/                # Automated security, core module, HTTPS & extension unit tests (58 tests)
+├── tests/                # Automated security, core module, HTTPS & extension unit tests (59 tests)
 ├── CONTRIBUTING.md       # Contributor setup, testing & PR guidelines
 ├── LICENSE               # MIT License
 └── README.md
@@ -259,7 +259,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Path traversal, archive, & mobile TLS safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` and Android/iOS `.zip` packaging skips symlinks, hidden dotfiles, and build directories; native Android and iOS clients restrict self-signed TLS trust strictly to RFC 1918 private LAN and link-local IP ranges; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security, core module, HTTPS, and extension test suite (58 tests — also run automatically on every push and pull request via GitHub Actions CI):
+Run the automated security, core module, HTTPS, and extension test suite (59 tests — also run automatically on every push and pull request via GitHub Actions CI):
 ```bash
 python3 -m unittest discover -s tests -v
 ```

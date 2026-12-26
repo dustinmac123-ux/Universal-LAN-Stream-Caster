@@ -978,13 +978,15 @@ def parse_m3u_playlist(text: str, max_items: int = 1500) -> list[dict[str, str]]
             logo_m = re.search(r'tvg-logo="([^"]*)"', line)
             group_m = re.search(r'group-title="([^"]*)"', line)
             name = line.rsplit(",", 1)[-1].strip() if "," in line else "Untitled Channel"
+            raw_logo = logo_m.group(1).strip() if logo_m else ""
+            safe_logo = raw_logo if raw_logo.lower().startswith(("http://", "https://")) else ""
             current_meta = {
                 "name": name or "Untitled Channel",
                 "group": group_m.group(1).strip() if group_m else "",
-                "logo": logo_m.group(1).strip() if logo_m else "",
+                "logo": safe_logo,
             }
         elif not line.startswith("#"):
-            if line.startswith(("http://", "https://")):
+            if line.lower().startswith(("http://", "https://")):
                 meta = current_meta or {"name": line.rsplit("/", 1)[-1] or "Stream", "group": "", "logo": ""}
                 channels.append(
                     {
@@ -994,9 +996,9 @@ def parse_m3u_playlist(text: str, max_items: int = 1500) -> list[dict[str, str]]
                         "url": line,
                     }
                 )
-                current_meta = None
-                if len(channels) >= max_items:
-                    break
+            current_meta = None
+            if len(channels) >= max_items:
+                break
     return channels
 
 
@@ -1564,7 +1566,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/local/list":
             qs = urllib.parse.parse_qs(parsed.query)
-            dir_arg = (qs.get("dir") or [""])[0]
+            dir_arg = (qs.get("dir") or qs.get("path") or [""])[0]
             try:
                 self._send_json(200, list_local_directory(dir_arg))
             except Exception as exc:
