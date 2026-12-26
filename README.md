@@ -4,7 +4,7 @@
 
 **Version:** `2.5.0` | **Build:** `2026.12.26.1` | **License:** MIT
 
-A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions — plus native Android, iOS, and PWA mobile apps — for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
+A lightweight, self-hosted Python web application with built-in physical-style TV remotes and companion Chrome/Chromium, Firefox, and VLC Media Player extensions — plus native Android, iOS, and PWA mobile apps — for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
 ---
 

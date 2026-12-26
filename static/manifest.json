@@ -1,7 +1,7 @@
 {
   "name": "Universal LAN Stream Caster",
   "short_name": "LAN Caster",
-  "description": "Cast web videos, live streams, local media, and IPTV to Roku, Chromecast, Apple TV, and Fire TV.",
+  "description": "Cast web videos, live streams, local media, and IPTV — plus built-in remotes for Roku, Chromecast, Apple TV, and Fire TV.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f1117",
