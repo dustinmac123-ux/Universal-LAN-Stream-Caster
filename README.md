@@ -4,7 +4,7 @@
 
 **Version:** `2.5.0` | **Build:** `2026.12.26.1` | **License:** MIT
 
-A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
+A lightweight, self-hosted Python web application with companion Chrome/Chromium, Firefox, and VLC Media Player extensions — plus native Android, iOS, and PWA mobile apps — for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
 ---
 
@@ -18,10 +18,10 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
 
 | Device Tab | Discovery | Casting Method | Playback Controls |
 | :--- | :--- | :--- | :--- |
-| **Roku** | SSDP (`roku:ecp`) | Play On Roku (`15985`) + native deep-links for YouTube (`837`), Vimeo (`13842`), and Tubi (`41468`) | Play/Pause, Rewind, Forward, Back, Home, Volume, Mute |
-| **Chromecast / Google TV** | mDNS (`pychromecast`) | Google Default Media Receiver (port `8009`) | Play/Pause, Seek ±15s, Stop/Quit, Volume, Mute |
-| **Apple TV** | mDNS (`pyatv`) | AirPlay URL streaming | Play/Pause, Skip Back/Forward, Menu, Home, Volume |
-| **Fire TV Stick** | ADB Wi-Fi + SSDP DLNA | **ADB mode** (opens streams in VLC/Kodi) or **DLNA mode** (Kodi, AirScreen, UPnP TVs) | Play/Pause, Rewind, Forward, Back, Home, Volume, Mute (ADB); Pause/Stop (DLNA) |
+| **Roku** | SSDP (`roku:ecp`) | Play On Roku (`15985`) / AirPlay fallback + native deep-links for YouTube (`837`), Vimeo (`13842`), and Tubi (`41468`) | Full physical Roku Remote (D-Pad/OK, Power, Back/Home, Replay/Search/`*`, Play/Rew/Fwd, Volume/Mute, 4 app shortcuts, keyboard typing) |
+| **Chromecast / Google TV** | mDNS (`pychromecast`) | Google Default Media Receiver (port `8009`) | Pebble Remote (Play/Pause, Seek ±15s, Stop/Quit, Volume, Mute) |
+| **Apple TV** | mDNS (`pyatv`) | AirPlay URL streaming | Siri Remote (Clickpad D-Pad/Select, Power/Sleep, Menu, Home, Play/Pause, Skip, Volume, Mute) |
+| **Fire TV Stick** | ADB Wi-Fi + SSDP DLNA | **ADB mode** (opens streams in VLC/Kodi) or **DLNA mode** (Kodi, AirScreen, UPnP TVs) | Fire TV Remote (D-Pad/Select, Power, Back/Home/Menu, Play/Rew/Fwd, Volume/Mute in ADB; Pause/Stop in DLNA) |
 
 ### Supported Video Sources
 - **Web URL / Live (`yt-dlp` & `streamlink`):**
@@ -74,6 +74,7 @@ Universal-LAN-Stream-Caster/
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
 ├── .github/workflows/    # GitHub Actions CI (Python 3.11 & 3.12 + Lua + OpenSSL tests)
 ├── tests/                # Automated security, core module, HTTPS & extension unit tests (56 tests)
+├── CONTRIBUTING.md       # Contributor setup, testing & PR guidelines
 ├── LICENSE               # MIT License
 └── README.md
 ```
@@ -125,7 +126,7 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select the `extension/` folder inside this repository.
-4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the extension toolbar icon (a badge displays how many streams were detected), pick your target device, and click **Cast**.
+4. Make sure `caster.py` is running locally, play a video in any tab, click the extension toolbar icon (a badge displays how many streams were detected), pick your target device, and click **Cast**.
 
 #### Firefox
 - **Quick setup from the Web UI:** Click **+ Add Firefox Plugin** in the **Companion Plugins & Extensions** card at the bottom of the Universal LAN Stream Caster web UI (`http://localhost:8088`) to download the packaged `.xpi` add-on or copy `about:debugging#/runtime/this-firefox` and your local `extension-firefox/manifest.json` path.
@@ -133,7 +134,7 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
   1. Open `about:debugging#/runtime/this-firefox` in Firefox.
   2. Click **Load Temporary Add-on…** and select `extension-firefox/manifest.json` (or the downloaded `.xpi`).
   3. Click the puzzle/extensions icon in Firefox's toolbar, pin **Universal LAN Stream Caster**, and grant site access when prompted.
-  4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the toolbar icon, pick your target device, and click **Cast**.
+  4. Make sure `caster.py` is running locally, play a video in any tab, click the toolbar icon, pick your target device, and click **Cast**.
      *(Note: Temporary add-ons in standard Firefox stay loaded until you close Firefox. For permanent unsigned installation, use Firefox Developer Edition / Nightly / LibreWolf with `xpinstall.signatures.required` set to `false` in `about:config` — clicking **Download .xpi Package** installs it directly — or sign it via Mozilla AMO as self-distributed.)*
 
 ### Optional: Install the VLC Media Player Extension
@@ -145,7 +146,7 @@ Cast the currently playing local video or network stream directly from VLC:
   ./vlc-extension/install-vlc-extension.sh
   ```
 - **Manual Windows install:** Copy `vlc-extension/universal_lan_caster.lua` into `%APPDATA%\vlc\lua\extensions\`.
-- **Usage:** Restart VLC, make sure `roku_caster.py` is running, then open **View → Universal LAN Stream Caster**, click **Scan Network** (or enter your device IP), and click **Cast Current Video**.
+- **Usage:** Restart VLC, make sure `caster.py` is running, then open **View → Universal LAN Stream Caster**, click **Scan Network** (or enter your device IP), and click **Cast Current Video**.
 
 ### Optional: Enable Playwright Browser Sniffer
 ```bash
