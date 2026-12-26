@@ -443,6 +443,53 @@ print("ALL_LUA_CHECKS_PASSED")
             self.assertEqual(manifest["manifest_version"], 3)
             self.assertIn("gecko", manifest["browser_specific_settings"])
 
+    def test_android_and_ios_install_buttons_and_zip_downloads(self) -> None:
+        import http.client
+        import io
+        import zipfile
+
+        # 1. Both buttons & download links exist in index.html
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/", headers={"Host": f"localhost:{self.port}"})
+        resp = conn.getresponse()
+        html = resp.read().decode("utf-8")
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertIn('id="addAndroidAppBtn"', html)
+        self.assertIn('id="addIosAppBtn"', html)
+        self.assertIn("/api/android-app/download", html)
+        self.assertIn("/api/ios-app/download", html)
+
+        # 2. Cross-origin GET rejected with 403
+        for path in ("/api/android-app/download", "/api/ios-app/download"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request(
+                "GET",
+                path,
+                headers={"Host": f"localhost:{self.port}", "Origin": "https://evil.example"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 403, path)
+
+        # 3. Local GET returns valid zip archives with expected project files
+        expected = {
+            "/api/android-app/download": "android-app/app/src/main/AndroidManifest.xml",
+            "/api/ios-app/download": "ios-app/UniversalLANCaster/Info.plist",
+        }
+        for path, must_contain in expected.items():
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request("GET", path, headers={"Host": f"localhost:{self.port}"})
+            resp = conn.getresponse()
+            data = resp.read()
+            ctype = resp.headers.get("Content-Type")
+            conn.close()
+            self.assertEqual(resp.status, 200, path)
+            self.assertEqual(ctype, "application/zip", path)
+            with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+                self.assertIn(must_contain, set(zf.namelist()))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -310,6 +310,48 @@ if (copyFirefoxPathBtn && firefoxManifestPathInput) {
   });
 }
 
+const androidModal = document.getElementById('androidModal');
+const addAndroidAppBtn = document.getElementById('addAndroidAppBtn');
+const closeAndroidModalBtn = document.getElementById('closeAndroidModalBtn');
+const androidRemoteUrlInput = document.getElementById('androidRemoteUrlInput');
+const copyAndroidUrlBtn = document.getElementById('copyAndroidUrlBtn');
+
+const iosModal = document.getElementById('iosModal');
+const addIosAppBtn = document.getElementById('addIosAppBtn');
+const closeIosModalBtn = document.getElementById('closeIosModalBtn');
+const iosRemoteUrlInput = document.getElementById('iosRemoteUrlInput');
+const copyIosUrlBtn = document.getElementById('copyIosUrlBtn');
+
+function wireMobileModal(openBtn, modal, closeBtn, urlInput, copyBtn) {
+  if (openBtn && modal) {
+    openBtn.addEventListener('click', () => {
+      if (urlInput && phoneUrlText && phoneUrlText.textContent) {
+        urlInput.value = phoneUrlText.textContent;
+      }
+      modal.classList.add('show');
+    });
+  }
+  if (closeBtn && modal) {
+    closeBtn.addEventListener('click', () => modal.classList.remove('show'));
+  }
+  if (modal) {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.classList.remove('show');
+    });
+  }
+  if (copyBtn && urlInput) {
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(urlInput.value);
+        copyBtn.textContent = 'Copied ✓';
+        setTimeout(() => { copyBtn.textContent = 'Copy URL'; }, 1800);
+      } catch {}
+    });
+  }
+}
+wireMobileModal(addAndroidAppBtn, androidModal, closeAndroidModalBtn, androidRemoteUrlInput, copyAndroidUrlBtn);
+wireMobileModal(addIosAppBtn, iosModal, closeIosModalBtn, iosRemoteUrlInput, copyIosUrlBtn);
+
 const installVlcPluginBtn = document.getElementById('installVlcPluginBtn');
 const pluginStatus = document.getElementById('pluginStatus');
 if (installVlcPluginBtn) {

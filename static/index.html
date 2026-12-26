@@ -45,6 +45,36 @@
       </div>
     </div>
   </div>
+  <div id="androidModal" class="pin-overlay">
+    <div class="pin-box" style="max-width:460px">
+      <h2 style="margin:0;font-size:1.1rem">Install on Android</h2>
+      <div class="hint"><strong>Instant App (Recommended):</strong> Open your Phone Remote URL in Chrome on Android and tap <strong>Menu (&#8942;) &rarr; Add to Home screen / Install app</strong>.</div>
+      <div class="row" style="gap:6px">
+        <input id="androidRemoteUrlInput" type="text" readonly class="grow" style="font-family:monospace;font-size:0.78rem" />
+        <button id="copyAndroidUrlBtn" class="btn-secondary" type="button">Copy URL</button>
+      </div>
+      <div class="hint"><strong>Native Kotlin App:</strong> Download the Android Studio / Jetpack Compose project to build a standalone APK (<code>./gradlew assembleDebug</code>).</div>
+      <div class="btn-row">
+        <a id="downloadAndroidZipBtn" class="btn-primary" href="/api/android-app/download" download="universal-lan-stream-caster-android-app.zip" style="text-decoration:none;text-align:center">Download Android Project (.zip)</a>
+        <button id="closeAndroidModalBtn" class="btn-secondary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+  <div id="iosModal" class="pin-overlay">
+    <div class="pin-box" style="max-width:460px">
+      <h2 style="margin:0;font-size:1.1rem">Install on iPhone / iOS</h2>
+      <div class="hint"><strong>Instant App (Recommended):</strong> Open your Phone Remote URL in Safari on iPhone and tap <strong>Share &rarr; Add to Home Screen</strong>.</div>
+      <div class="row" style="gap:6px">
+        <input id="iosRemoteUrlInput" type="text" readonly class="grow" style="font-family:monospace;font-size:0.78rem" />
+        <button id="copyIosUrlBtn" class="btn-secondary" type="button">Copy URL</button>
+      </div>
+      <div class="hint"><strong>Native SwiftUI App:</strong> Download the Xcode / SwiftPM project to build and install natively on iOS 16+.</div>
+      <div class="btn-row">
+        <a id="downloadIosZipBtn" class="btn-primary" href="/api/ios-app/download" download="universal-lan-stream-caster-ios-app.zip" style="text-decoration:none;text-align:center">Download iOS Project (.zip)</a>
+        <button id="closeIosModalBtn" class="btn-secondary" type="button">Close</button>
+      </div>
+    </div>
+  </div>
   <div class="container">
     <div>
       <div class="brand-header">
@@ -538,10 +568,12 @@
 
     <div class="card">
       <label style="margin:0">Companion Plugins &amp; Extensions</label>
-      <div class="hint">Install plugins to cast directly from VLC Media Player or Firefox browser tabs.</div>
+      <div class="hint">Install plugins or mobile apps to cast and control from VLC, Firefox, Android, or iPhone.</div>
       <div class="btn-row">
         <button id="installVlcPluginBtn" class="btn-secondary" type="button" title="Install the Universal LAN Stream Caster extension into VLC Media Player">+ Add VLC Plugin</button>
         <button id="addFirefoxPluginBtn" class="btn-secondary" type="button" title="Install the Universal LAN Stream Caster extension in Firefox">+ Add Firefox Plugin</button>
+        <button id="addAndroidAppBtn" class="btn-secondary" type="button" title="Install Universal LAN Stream Caster on Android (PWA or Native Kotlin App)">+ Android App</button>
+        <button id="addIosAppBtn" class="btn-secondary" type="button" title="Install Universal LAN Stream Caster on iPhone / iOS (PWA or Native SwiftUI App)">+ iPhone / iOS App</button>
       </div>
       <div id="pluginStatus" class="hint" style="display:none"></div>
     </div>

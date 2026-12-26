@@ -203,6 +203,27 @@ def build_firefox_xpi_bytes() -> bytes:
     return buf.getvalue()
 
 
+def build_mobile_project_zip_bytes(folder_name: str) -> bytes:
+    """Package android-app/ or ios-app/ into an in-memory .zip archive."""
+    if folder_name not in {"android-app", "ios-app"}:
+        raise ValueError(f"Unsupported mobile project folder: {folder_name!r}")
+    src_dir = (Path(__file__).resolve().parent / folder_name).resolve()
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"Bundled {folder_name} folder not found at {src_dir}")
+    skip_dirs = {"build", ".gradle", ".idea", ".build", "DerivedData"}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(src_dir.rglob("*")):
+            if file_path.is_symlink() or not file_path.is_file():
+                continue
+            rel_parts = file_path.relative_to(src_dir).parts
+            if any(part.startswith(".") or part in skip_dirs for part in rel_parts):
+                continue
+            rel = f"{folder_name}/" + "/".join(rel_parts)
+            zf.write(file_path, arcname=rel)
+    return buf.getvalue()
+
+
 def get_vlc_extension_dirs() -> list[Path]:
     """Return standard VLC lua/extensions directories for the current OS."""
     home = Path.home()
@@ -1485,6 +1506,24 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(xpi_bytes)))
             self.end_headers()
             self.wfile.write(xpi_bytes)
+            return
+
+        if parsed.path in {"/api/android-app/download", "/api/ios-app/download"}:
+            folder_name = "android-app" if parsed.path == "/api/android-app/download" else "ios-app"
+            zip_name = f"universal-lan-stream-caster-{folder_name}.zip"
+            try:
+                zip_bytes = build_mobile_project_zip_bytes(folder_name)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self.send_response(200)
+            self._send_cors_headers()
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{zip_name}"')
+            self.send_header("Content-Length", str(len(zip_bytes)))
+            self.end_headers()
+            self.wfile.write(zip_bytes)
             return
 
         if parsed.path == "/api/status":
