@@ -69,9 +69,13 @@ LOCAL_FILES: dict[str, Path] = {}
 SUBTITLE_FILES: dict[str, bytes] = {}
 REGISTRY_LOCK = threading.Lock()
 MAX_REGISTRY_ITEMS = 30
+AUTH_LOCK = threading.Lock()
 AUTH_TOKENS: set[str] = set()
+AUTH_TOKEN_EXPIRY: dict[str, float] = {}  # token -> monotonic expiry timestamp
+AUTH_TOKEN_TTL_SECONDS = 86400.0
 MAX_AUTH_TOKENS = 50
 PIN_FAILURES: dict[str, tuple[int, float]] = {}  # client_ip -> (fail_count, locked_until)
+MAX_PIN_FAILURE_ENTRIES = 256
 PIN_MAX_ATTEMPTS = 5
 PIN_LOCKOUT_SECONDS = 60.0
 LAN_PIN: str | None = None
@@ -579,6 +583,7 @@ def probe_media_codecs(input_path_or_url: str) -> tuple[str, str]:
                 "-v", "error",
                 "-show_entries", "stream=codec_type,codec_name",
                 "-of", "json",
+                "--",
                 input_path_or_url,
             ],
             capture_output=True,
@@ -919,6 +924,7 @@ def _extract_ytdlp_cli(page_url: str, format_selector: str) -> dict[str, Any]:
             "--no-playlist",
             "--no-warnings",
             "-f", format_selector,
+            "--",
             page_url,
         ],
         capture_output=True,
@@ -1019,7 +1025,7 @@ def extract_with_streamlink(page_url: str) -> dict[str, Any]:
         if not sl_bin:
             raise RuntimeError("Streamlink is not installed. Run `pip install streamlink`.")
         proc = subprocess.run(
-            [sl_bin, "--stream-url", page_url, "best"],
+            [sl_bin, "--stream-url", "--", page_url, "best"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -1639,6 +1645,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
     .hint { font-size: 0.79rem; color: var(--muted); line-height: 1.45; }
     .btn-group { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .pin-overlay {
       position: fixed; inset: 0; background: rgba(10,12,18,0.92);
       display: none; align-items: center; justify-content: center; z-index: 999; padding: 16px;
@@ -2951,237 +2958,7 @@ HTML_PAGE = """<!DOCTYPE html>
       });
       if (res.ok) {
         pinOverlay.classList.remove('show');
-        // Local Media Library, Scanner & Menu System
-    document.querySelectorAll('#localSubTabs [data-localview]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('#localSubTabs [data-localview]').forEach((b) => b.classList.remove('active'));
-        document.querySelectorAll('#tab-local .subpanel').forEach((p) => p.classList.remove('active'));
-        btn.classList.add('active');
-        document.getElementById('localview-' + btn.dataset.localview).classList.add('active');
-        if (btn.dataset.localview === 'browse' && !localDirInput.value) loadLocalDir('');
-      });
-    });
-
-    document.querySelectorAll('#libCategoryPills [data-cat]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('#libCategoryPills [data-cat]').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        activeLibCategory = btn.dataset.cat;
-        renderLibrary();
-      });
-    });
-
-    function renderFoldersManager() {
-      const savedPaths = new Set((libraryData.folders || []).map((f) => f.path));
-
-      // Suggested quick-add chips (including detected external drives / SD cards)
-      suggestedFoldersRow.innerHTML = '';
-      for (const s of libraryData.suggested || []) {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = savedPaths.has(s.path) ? 'pill-btn active' : 'pill-btn';
-        chip.textContent = (savedPaths.has(s.path) ? '✓ ' : '+ ') + s.label;
-        chip.title = s.path;
-        chip.onclick = () => addLibraryFolder(s.path, s.label);
-        suggestedFoldersRow.appendChild(chip);
-      }
-
-      // Folder filter dropdown in Library view
-      const prevFilter = libFolderFilter.value;
-      libFolderFilter.innerHTML = '<option value="">All Folders</option>';
-      for (const f of libraryData.folders || []) {
-        const opt = document.createElement('option');
-        opt.value = f.label;
-        opt.textContent = f.label;
-        libFolderFilter.appendChild(opt);
-      }
-      libFolderFilter.value = prevFilter;
-
-      // Saved scan folders list
-      savedFoldersList.innerHTML = '';
-      if (!(libraryData.folders || []).length) {
-        const row = document.createElement('div');
-        row.className = 'list-item';
-        const sp = document.createElement('span');
-        sp.className = 'list-item-sub';
-        sp.textContent = 'No media folders saved yet. Click a quick-add button above or add a path.';
-        row.appendChild(sp);
-        savedFoldersList.appendChild(row);
-        return;
-      }
-      for (const f of libraryData.folders) {
-        const row = document.createElement('div');
-        row.className = 'list-item';
-        const main = document.createElement('div');
-        main.className = 'list-item-main';
-        const t = document.createElement('div');
-        t.className = 'list-item-title';
-        t.textContent = '📁 ' + f.label;
-        const sub = document.createElement('div');
-        sub.className = 'list-item-sub';
-        sub.textContent = f.path;
-        main.appendChild(t);
-        main.appendChild(sub);
-        const rm = document.createElement('button');
-        rm.type = 'button';
-        rm.className = 'btn-secondary btn-sm';
-        rm.textContent = 'Remove';
-        rm.onclick = () => removeLibraryFolder(f.path);
-        row.appendChild(main);
-        row.appendChild(rm);
-        savedFoldersList.appendChild(row);
-      }
-    }
-
-    function renderLibrary() {
-      const allItems = libraryData.items || [];
-      libCount.textContent = String(allItems.length);
-      const q = libSearchInput.value.trim().toLowerCase();
-      const folderFilter = libFolderFilter.value;
-      const sortMode = libSortSelect.value;
-
-      let filtered = allItems.filter((item) => {
-        if (activeLibCategory === 'movie' && item.category !== 'movie') return false;
-        if (activeLibCategory === 'tv' && item.category !== 'tv') return false;
-        if (activeLibCategory === 'subtitles' && !item.subtitle) return false;
-        if (folderFilter && item.folder_label !== folderFilter) return false;
-        if (q) {
-          const hay = `${item.title} ${item.name} ${item.subfolder} ${item.folder_label}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-      if (activeLibCategory === 'recent' || sortMode === 'newest') {
-        filtered = [...filtered].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
-      } else if (sortMode === 'largest') {
-        filtered = [...filtered].sort((a, b) => (b.size_mb || 0) - (a.size_mb || 0));
-      } else {
-        filtered = [...filtered].sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-      }
-
-      libraryList.innerHTML = '';
-      if (!filtered.length) {
-        const row = document.createElement('div');
-        row.className = 'list-item';
-        const sp = document.createElement('span');
-        sp.className = 'list-item-sub';
-        sp.textContent = allItems.length
-          ? 'No videos match your current filter/search.'
-          : 'Library is empty. Pick folders in "Scan Folders" and click "Scan Media".';
-        row.appendChild(sp);
-        libraryList.appendChild(row);
-        return;
-      }
-
-      for (const v of filtered.slice(0, 250)) {
-        const row = document.createElement('div');
-        row.className = 'list-item';
-        const main = document.createElement('div');
-        main.className = 'list-item-main';
-        const t = document.createElement('div');
-        t.className = 'list-item-title';
-        t.textContent = (v.category === 'tv' ? '📺 ' : '🎬 ') + v.title;
-        const parts = [v.folder_label];
-        if (v.subfolder) parts.push(v.subfolder);
-        parts.push(`${v.size_mb} MB`);
-        parts.push(v.ext.toUpperCase());
-        if (v.subtitle) parts.push('CC');
-        if (v.needs_remux) parts.push('auto HLS');
-        const sub = document.createElement('div');
-        sub.className = 'list-item-sub';
-        sub.textContent = parts.join(' • ');
-        main.appendChild(t);
-        main.appendChild(sub);
-
-        const grp = document.createElement('div');
-        grp.className = 'btn-group';
-        grp.appendChild(mkBtn('Cast', 'btn-primary btn-sm', () => castLocalFile(v.path, v.title)));
-        grp.appendChild(mkBtn('+ Q', 'btn-secondary btn-sm', () => addToQueue(v.title, v.path, 'local')));
-        grp.appendChild(mkBtn('★', 'btn-secondary btn-sm', () => addFavorite(v.title, v.path, 'local')));
-
-        row.appendChild(main);
-        row.appendChild(grp);
-        libraryList.appendChild(row);
-      }
-    }
-
-    async function loadLibrary() {
-      try {
-        const res = await fetch('/api/local/library');
-        if (!res.ok) return;
-        libraryData = await res.json();
-        renderFoldersManager();
-        renderLibrary();
-      } catch {}
-    }
-
-    async function addLibraryFolder(path, label = '') {
-      if (!path) return setStatus('Enter a folder path first.', 'err');
-      try {
-        const res = await fetch('/api/local/folders/add', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path, label }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not add folder');
-        libraryData = data;
-        addMediaFolderInput.value = '';
-        renderFoldersManager();
-        setStatus(`Added folder "${path}". Click "Scan Media" to index videos.`, 'ok');
-      } catch (err) {
-        setStatus(err.message, 'err');
-      }
-    }
-
-    async function removeLibraryFolder(path) {
-      try {
-        const res = await fetch('/api/local/folders/remove', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path }),
-        });
-        if (res.ok) {
-          libraryData = await res.json();
-          renderFoldersManager();
-          setStatus('Removed folder from scan list.', 'info');
-        }
-      } catch {}
-    }
-
-    async function scanMediaLibrary() {
-      scanLibraryBtn.disabled = true;
-      scanLibraryBtn.textContent = 'Scanning...';
-      setStatus('Scanning saved media folders...', 'info');
-      try {
-        const res = await fetch('/api/local/scan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Scan failed');
-        libraryData = data;
-        renderFoldersManager();
-        renderLibrary();
-        setStatus(`Scan complete! Indexed ${data.scanned_count} video(s) across ${(data.folders || []).length} folder(s).`, 'ok');
-      } catch (err) {
-        setStatus(err.message, 'err');
-      } finally {
-        scanLibraryBtn.disabled = false;
-        scanLibraryBtn.textContent = 'Scan Media';
-      }
-    }
-
-    scanLibraryBtn.addEventListener('click', scanMediaLibrary);
-    addMediaFolderBtn.addEventListener('click', () => addLibraryFolder(addMediaFolderInput.value.trim()));
-    addCurrentDirBtn.addEventListener('click', () => addLibraryFolder(localDirInput.value.trim()));
-    libSearchInput.addEventListener('input', renderLibrary);
-    libFolderFilter.addEventListener('change', renderLibrary);
-    libSortSelect.addEventListener('change', renderLibrary);
-
-    loadCapabilities();
+        loadCapabilities();
         applyDeviceTab(activeDevice, true);
       } else {
         pinErr.textContent = 'Incorrect PIN. Check the PIN shown on your computer.';
@@ -3488,7 +3265,18 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         except Exception:
             return False
         morsel = jar.get("caster_auth")
-        return bool(morsel and morsel.value in AUTH_TOKENS)
+        if not morsel or not morsel.value:
+            return False
+        token = morsel.value
+        with AUTH_LOCK:
+            if token not in AUTH_TOKENS:
+                return False
+            exp = AUTH_TOKEN_EXPIRY.get(token)
+            if exp is not None and exp <= time.monotonic():
+                AUTH_TOKEN_EXPIRY.pop(token, None)
+                AUTH_TOKENS.discard(token)
+                return False
+            return True
 
     def _is_control_client_allowed(self) -> bool:
         if self._is_loopback_client():
@@ -3773,6 +3561,10 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             if len(parts) == 2:
                 self._handle_hls_file(parts[0], parts[1], head_only=True)
                 return
+        if parsed.path.startswith("/sub/"):
+            token = parsed.path[len("/sub/") :].split("/")[0]
+            self._handle_subtitle_file(token, head_only=True)
+            return
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
@@ -3789,7 +3581,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 return
             client_ip = (self.client_address[0] or "unknown").strip()
             now = time.monotonic()
-            fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
+            with AUTH_LOCK:
+                fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
             if locked_until > now:
                 wait_s = int(locked_until - now) + 1
                 self._send_json(429, {"error": f"Too many failed PIN attempts. Try again in {wait_s}s."})
@@ -3801,19 +3594,50 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 return
             entered = str(body.get("pin", "")).strip()
             if LAN_PIN and not secrets.compare_digest(entered, LAN_PIN):
-                fails += 1
-                if fails >= PIN_MAX_ATTEMPTS:
-                    PIN_FAILURES[client_ip] = (0, now + PIN_LOCKOUT_SECONDS)
+                with AUTH_LOCK:
+                    now = time.monotonic()
+                    fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
+                    if locked_until > now:
+                        wait_s = int(locked_until - now) + 1
+                        self._send_json(429, {"error": f"Too many failed PIN attempts. Try again in {wait_s}s."})
+                        return
+                    if len(PIN_FAILURES) >= MAX_PIN_FAILURE_ENTRIES:
+                        stale = [ip for ip, (_, lu) in PIN_FAILURES.items() if lu and lu <= now]
+                        for ip in stale:
+                            PIN_FAILURES.pop(ip, None)
+                        if len(PIN_FAILURES) >= MAX_PIN_FAILURE_ENTRIES:
+                            PIN_FAILURES.pop(next(iter(PIN_FAILURES)), None)
+                    fails += 1
+                    if fails >= PIN_MAX_ATTEMPTS:
+                        PIN_FAILURES[client_ip] = (0, now + PIN_LOCKOUT_SECONDS)
+                        locked = True
+                    else:
+                        PIN_FAILURES[client_ip] = (fails, 0.0)
+                        locked = False
+                if locked:
                     self._send_json(429, {"error": f"Too many failed attempts. Locked for {int(PIN_LOCKOUT_SECONDS)}s."})
                 else:
-                    PIN_FAILURES[client_ip] = (fails, 0.0)
                     self._send_json(401, {"error": "Incorrect PIN."})
                 return
-            PIN_FAILURES.pop(client_ip, None)
-            if len(AUTH_TOKENS) >= MAX_AUTH_TOKENS:
-                AUTH_TOKENS.clear()
-            token = secrets.token_urlsafe(24)
-            AUTH_TOKENS.add(token)
+            with AUTH_LOCK:
+                PIN_FAILURES.pop(client_ip, None)
+                now = time.monotonic()
+                expired = [t for t, exp in AUTH_TOKEN_EXPIRY.items() if exp <= now]
+                for t in expired:
+                    AUTH_TOKEN_EXPIRY.pop(t, None)
+                    AUTH_TOKENS.discard(t)
+                for t in list(AUTH_TOKEN_EXPIRY):
+                    if t not in AUTH_TOKENS:
+                        AUTH_TOKEN_EXPIRY.pop(t, None)
+                while len(AUTH_TOKENS) >= MAX_AUTH_TOKENS and AUTH_TOKEN_EXPIRY:
+                    oldest = next(iter(AUTH_TOKEN_EXPIRY))
+                    AUTH_TOKEN_EXPIRY.pop(oldest, None)
+                    AUTH_TOKENS.discard(oldest)
+                if len(AUTH_TOKENS) >= MAX_AUTH_TOKENS:
+                    AUTH_TOKENS.pop()
+                token = secrets.token_urlsafe(24)
+                AUTH_TOKENS.add(token)
+                AUTH_TOKEN_EXPIRY[token] = now + AUTH_TOKEN_TTL_SECONDS
             payload = json.dumps({"ok": True}).encode("utf-8")
             self.send_response(200)
             self._send_cors_headers()
@@ -3831,7 +3655,11 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/capture/chunk":
             qs = urllib.parse.parse_qs(parsed.query)
             job_id = (qs.get("job_id") or [""])[0].strip()
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                self._send_json(400, {"error": "Invalid Content-Length header."})
+                return
             if length <= 0 or length > 20_971_520:
                 self._send_json(400, {"error": "Invalid chunk size."})
                 return
@@ -4305,13 +4133,25 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         status = 200
 
         if range_hdr and range_hdr.startswith("bytes="):
+            if file_size == 0:
+                self.send_error(416, "Requested Range Not Satisfiable")
+                return
             spec = range_hdr[len("bytes=") :].split(",")[0].strip()
             parts = spec.split("-", 1)
             try:
-                if parts[0]:
-                    start = int(parts[0])
-                if len(parts) > 1 and parts[1]:
-                    end = min(int(parts[1]), file_size - 1)
+                if len(parts) == 2 and not parts[0] and parts[1]:
+                    # Suffix byte range: bytes=-N (last N bytes)
+                    suffix_len = int(parts[1])
+                    if suffix_len <= 0:
+                        self.send_error(416, "Requested Range Not Satisfiable")
+                        return
+                    start = max(0, file_size - suffix_len)
+                    end = file_size - 1
+                else:
+                    if parts[0]:
+                        start = int(parts[0])
+                    if len(parts) > 1 and parts[1]:
+                        end = min(int(parts[1]), file_size - 1)
                 if start < 0 or start >= file_size or start > end:
                     self.send_error(416, "Requested Range Not Satisfiable")
                     return
@@ -4319,7 +4159,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             except ValueError:
                 pass
 
-        length = end - start + 1
+        length = 0 if file_size == 0 else (end - start + 1)
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")

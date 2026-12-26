@@ -54,6 +54,7 @@ ALLOWED_REMOTE_KEYS = {
 DLNA_CONTROL_URLS: dict[str, str] = {}
 # Cache discovered Chromecast ports by IP (ip -> port)
 CHROMECAST_PORTS: dict[str, int] = {}
+MAX_DISCOVERY_XML_BYTES = 524_288
 
 
 def validate_lan_ip(ip_str: str, label: str = "Device IP") -> str:
@@ -65,6 +66,15 @@ def validate_lan_ip(ip_str: str, label: str = "Device IP") -> str:
     if not (addr.is_private or addr.is_loopback or addr.is_link_local):
         raise ValueError(f"{label} must be a local/private network address, got: {ip_str!r}")
     return ip_str
+
+
+def validate_lan_http_url(url_str: str, label: str = "Device URL") -> str:
+    url_str = (url_str or "").strip()
+    parsed = urllib.parse.urlparse(url_str)
+    if parsed.scheme != "http" or not parsed.hostname:
+        raise ValueError(f"{label} must be a valid http:// LAN URL, got: {url_str!r}")
+    validate_lan_ip(parsed.hostname, label)
+    return url_str
 
 
 def get_device_capabilities() -> dict[str, bool]:
@@ -107,11 +117,12 @@ def _mime_for_format(video_format: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _query_roku_device_info(ip: str, timeout: float = 2.0) -> dict[str, Any]:
+    ip = validate_lan_ip(ip, "Roku IP")
     info: dict[str, Any] = {"ip": ip, "name": f"Roku ({ip})", "model": "", "type": "roku"}
     url = f"http://{ip}:{ROKU_ECP_PORT}/query/device-info"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
-            xml_data = resp.read()
+            xml_data = resp.read(MAX_DISCOVERY_XML_BYTES)
         root = ET.fromstring(xml_data)
         user_name = (root.findtext("user-device-name") or "").strip()
         friendly_name = (root.findtext("friendly-device-name") or "").strip()
@@ -149,10 +160,12 @@ def discover_rokus(timeout: float = 2.5) -> list[dict[str, Any]]:
                 continue
             text = data.decode("utf-8", errors="ignore")
             loc_match = re.search(r"(?im)^LOCATION:\s*http://([^:/\r\n]+)", text)
-            if loc_match:
-                found_ips.add(loc_match.group(1).strip())
-            elif addr and addr[0]:
-                found_ips.add(addr[0])
+            candidate_ip = loc_match.group(1).strip() if loc_match else (addr[0] if addr and addr[0] else "")
+            if candidate_ip:
+                try:
+                    found_ips.add(validate_lan_ip(candidate_ip, "Roku IP"))
+                except ValueError:
+                    pass
     except OSError:
         pass
     finally:
@@ -491,8 +504,9 @@ def _remote_appletv(ip: str, key: str) -> None:
 
 def _parse_dlna_device(location_url: str, timeout: float = 2.0) -> dict[str, Any] | None:
     try:
+        location_url = validate_lan_http_url(location_url, "DLNA LOCATION URL")
         with urllib.request.urlopen(location_url, timeout=timeout) as resp:
-            xml_data = resp.read()
+            xml_data = resp.read(MAX_DISCOVERY_XML_BYTES)
         root = ET.fromstring(xml_data)
         # Strip XML namespaces for straightforward parsing
         for elem in root.iter():
@@ -507,15 +521,16 @@ def _parse_dlna_device(location_url: str, timeout: float = 2.0) -> dict[str, Any
             if "AVTransport" in stype:
                 raw_ctrl = (svc.findtext("controlURL") or "").strip()
                 if raw_ctrl:
-                    control_url = urllib.parse.urljoin(location_url, raw_ctrl)
+                    control_url = validate_lan_http_url(
+                        urllib.parse.urljoin(location_url, raw_ctrl),
+                        "DLNA controlURL",
+                    )
                     break
         if not control_url:
             return None
 
         parsed = urllib.parse.urlparse(location_url)
-        ip = parsed.hostname or ""
-        if not ip:
-            return None
+        ip = validate_lan_ip(parsed.hostname or "", "DLNA Device IP")
         DLNA_CONTROL_URLS[ip] = control_url
         return {
             "ip": ip,
@@ -598,6 +613,7 @@ def discover_firetv_and_dlna(timeout: float = 2.5) -> list[dict[str, Any]]:
 
 
 def _dlna_soap(control_url: str, action: str, inner_xml: str) -> None:
+    control_url = validate_lan_http_url(control_url, "DLNA controlURL")
     body = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
