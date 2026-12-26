@@ -1,6 +1,6 @@
 # Universal LAN Stream Caster
 
-**Version:** `2.1.1` | **Build:** `2026.12.25.4` | **License:** MIT
+**Version:** `2.2.0` | **Build:** `2026.12.25.5` | **License:** MIT
 
 A lightweight, self-hosted Python web application and companion Chrome/Chromium & Firefox browser extension for casting web videos, live streams, browser tabs, local media files (with subtitles), and IPTV playlists to **Roku**, **Chromecast / Google TV**, **Apple TV (AirPlay)**, and **Fire TV Stick (ADB / DLNA)** devices on your local network.
 
@@ -29,9 +29,10 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
   - **Optional Playwright Browser Sniffer:** Detects `.m3u8` / `.mp4` streams on JS-rendered HTML5 players when Playwright is installed.
 - **Cast Tab / Screen (Live Browser Capture):**
   - Captures *any* non-DRM browser tab or screen (video + audio) directly from the web UI and encodes it on the fly via `ffmpeg` (with optional **GPU hardware encoding**: VAAPI / NVENC / QSV) into a live HLS feed for your TV.
-- **Local Files & Subtitles:**
-  - Browse folders on your computer and cast `.mp4`, `.m4v`, and `.mov` files directly with HTTP `Range` seeking, or automatically remux `.mkv`, `.webm`, `.avi`, `.flv`, and `.wmv` via `ffmpeg` to live HLS.
-  - Automatically detects matching `.srt` / `.vtt` subtitle files (`.srt` converted to WebVTT natively for Chromecast, or burned in via `ffmpeg` for Roku/Apple TV/Fire TV).
+- **Local Media Library, Scanner & Menu System:**
+  - Choose which folders to scan (**Scan Folders** sub-tab) with one-click quick-add chips for `Videos`, `Downloads`, `Movies`, `Desktop`, and auto-detected external drives / Steam Deck SD cards, or add any custom folder path.
+  - Recursive **Scan Media** indexer builds a searchable local library with **All / Movies / TV Shows / Recent / With Subtitles** category menu filters, folder filter, and sorting (`Name A–Z`, `Newest`, `Largest`).
+  - Also includes a direct **Folder Browser** with one-click **+ Add to Library**, direct HTTP `Range` streaming for `.mp4`/`.m4v`/`.mov`, automatic `ffmpeg` HLS remuxing for `.mkv`/`.webm`/`.avi`, and automatic `.srt`/`.vtt` subtitle detection (`CC` badge).
 - **IPTV / `.m3u` Playlists:**
   - Load an `.m3u` / `.m3u8` playlist URL or paste raw M3U text, search by channel name or group, and cast in one click.
 - **Queue, Favorites & History:**
@@ -122,7 +123,7 @@ playwright install chromium
 3. **Choose a Source Tab:**
    - **Web URL / Live:** Paste a webpage, live stream, or direct `.mp4`/`.m3u8` URL. Optionally click **Load Qualities** to choose a specific resolution, **+ Queue** to queue it for later, or **★ Favorite** to bookmark it, then click **Extract & Cast**.
    - **Cast Tab / Screen:** Click **Start Casting Tab / Screen**, select a browser tab or screen, check **"Also share tab audio"**, and wait ~5–8 seconds for live HLS buffering. (Enable **GPU hardware encoding** if supported on your system for lower CPU usage.)
-   - **Local Files:** Open any folder containing video files and click **Cast** (or **+ Queue**). Matching `.srt`/`.vtt` subtitle files are detected automatically (`CC` badge).
+   - **Local Files:** Pick folders in **Scan Folders** (or use quick-add for Videos/Downloads/SD cards), click **Scan Media**, and browse your indexed **Media Library** by category (**All**, **Movies**, **TV Shows**, **Recent**, **With Subtitles**), folder, search, or sort — or switch to **Folder Browser** to navigate directly.
    - **IPTV / M3U:** Load an `.m3u` URL or paste M3U text, search channels, and click **Cast**.
    - **Queue / History:** Manage your persistent **Up Next Queue** (**Play Next**, remove, clear), **Favorites**, and **Recent History**.
    - **Phone Remote:** View the LAN URL, 4-digit PIN, and scannable **QR code** to control casting from your phone on the same Wi-Fi (when started with `--allow-lan-ui`).

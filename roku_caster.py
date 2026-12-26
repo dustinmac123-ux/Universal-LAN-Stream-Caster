@@ -47,8 +47,8 @@ from state_store import StateStore
 
 STATE_STORE = StateStore()
 
-APP_VERSION = "2.1.1"
-BUILD_NUMBER = "2026.12.25.4"
+APP_VERSION = "2.2.0"
+BUILD_NUMBER = "2026.12.25.5"
 ROKU_ECP_PORT = 8060
 PLAY_ON_ROKU_APP_ID = "15985"
 
@@ -1251,6 +1251,142 @@ def list_local_directory(dir_str: str | None) -> dict[str, Any]:
     return {"dir": str(resolved), "parent": parent, "folders": folders, "files": files}
 
 
+TV_EPISODE_RE = re.compile(r"(?:^|[\s._-])(S\d{1,2}E\d{1,2}|\d{1,2}x\d{2}|Season[\s._-]*\d+)(?:$|[\s._-])", re.IGNORECASE)
+SKIP_SCAN_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".cache", ".Trash", "Trash"}
+
+
+def clean_media_title(filename: str) -> str:
+    """Turn a video filename like 'Dune.Part.Two.2024.1080p.mkv' into a clean display title."""
+    stem = Path(filename).stem
+    cleaned = re.sub(r"[._]+", " ", stem)
+    # Strip common trailing release tags when preceded by space
+    cleaned = re.sub(
+        r"\b(2160p|1080p|720p|480p|4K|UHD|HDR|HDR10|x264|x265|H264|H265|HEVC|WEBRip|WEB-DL|BluRay|BRRip|DVDRip|AAC|DTS)\b.*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_")
+    return cleaned or stem
+
+
+def classify_media_category(path: Path) -> str:
+    """Classify a local video into 'tv' or 'movie' based on filename/parent folder."""
+    check_str = f"{path.parent.name} {path.name}"
+    if TV_EPISODE_RE.search(check_str):
+        return "tv"
+    lower_parts = {p.lower() for p in path.parts}
+    if lower_parts & {"tv", "tv shows", "shows", "series", "anime", "episodes"}:
+        return "tv"
+    return "movie"
+
+
+def get_suggested_media_folders() -> list[dict[str, str]]:
+    """Suggest common user folders plus mounted external drives / Steam Deck SD cards."""
+    suggestions: list[dict[str, str]] = []
+    seen: set[str] = set()
+    home = Path.home()
+
+    candidates: list[tuple[str, Path]] = [
+        ("Videos", home / "Videos"),
+        ("Downloads", home / "Downloads"),
+        ("Movies", home / "Movies"),
+        ("Desktop", home / "Desktop"),
+    ]
+    # Detect mounted external drives / SD cards on Linux & macOS
+    for mount_root in (Path("/run/media") / home.name, Path("/run/media"), Path("/media") / home.name, Path("/Volumes")):
+        if mount_root.is_dir():
+            try:
+                for child in sorted(mount_root.iterdir()):
+                    if child.is_dir() and not child.name.startswith("."):
+                        candidates.append((f"Drive: {child.name}", child))
+            except OSError:
+                pass
+
+    for label, p in candidates:
+        try:
+            if p.is_dir():
+                resolved = str(p.resolve())
+                if resolved not in seen:
+                    seen.add(resolved)
+                    suggestions.append({"label": label, "path": resolved})
+        except OSError:
+            continue
+    return suggestions
+
+
+def scan_media_library(max_depth: int = 6, max_items: int = 2000) -> dict[str, Any]:
+    """Recursively scan all saved media folders and update the cached media catalog."""
+    folders = STATE_STORE.get_media_folders()
+    if not folders:
+        default_dir = Path.home() / "Videos"
+        if default_dir.is_dir():
+            folders = STATE_STORE.add_media_folder(str(default_dir), "Videos")
+
+    items: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+
+    for folder_entry in folders:
+        root_str = folder_entry.get("path", "")
+        root_label = folder_entry.get("label") or Path(root_str).name or root_str
+        root_path = Path(root_str)
+        if not root_path.is_dir():
+            continue
+
+        base_depth = len(root_path.parts)
+        for dirpath, dirnames, filenames in os.walk(root_path):
+            cur = Path(dirpath)
+            depth = len(cur.parts) - base_depth
+            # Prune hidden/system folders and enforce max depth
+            dirnames[:] = [
+                d for d in sorted(dirnames)
+                if not d.startswith(".") and d not in SKIP_SCAN_DIRS and depth < max_depth
+            ]
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                fpath = cur / fname
+                if fpath.suffix.lower() not in VIDEO_EXTENSIONS:
+                    continue
+                try:
+                    resolved = str(fpath.resolve())
+                    if resolved in seen_paths:
+                        continue
+                    seen_paths.add(resolved)
+                    st = fpath.stat()
+                    sub = find_sidecar_subtitle(fpath)
+                    items.append(
+                        {
+                            "title": clean_media_title(fname),
+                            "name": fname,
+                            "path": resolved,
+                            "folder_label": root_label,
+                            "subfolder": cur.name if cur != root_path else "",
+                            "category": classify_media_category(fpath),
+                            "size_mb": round(st.st_size / (1024 * 1024), 1),
+                            "mtime": int(st.st_mtime),
+                            "ext": fpath.suffix.lower().lstrip("."),
+                            "needs_remux": fpath.suffix.lower() not in DIRECT_ROKU_EXTENSIONS,
+                            "subtitle": str(sub) if sub else "",
+                        }
+                    )
+                    if len(items) >= max_items:
+                        break
+                except OSError:
+                    continue
+            if len(items) >= max_items:
+                break
+
+    items.sort(key=lambda x: x["title"].lower())
+    STATE_STORE.set_media_library(items)
+    return {
+        "folders": folders,
+        "suggested": get_suggested_media_folders(),
+        "items": items,
+        "scanned_count": len(items),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Web UI HTML
 # ---------------------------------------------------------------------------
@@ -1455,6 +1591,15 @@ HTML_PAGE = """<!DOCTYPE html>
       font-size: 0.83rem; color: #b7d0ff;
     }
     .encoder-bar.show { display: flex; }
+    .pill-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .pill-btn {
+      background: #1b2030; color: var(--muted); border: 1px solid var(--border);
+      border-radius: 999px; padding: 5px 11px; font-size: 0.78rem; font-weight: 600;
+    }
+    .pill-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .pill-btn:hover:not(.active) { background: #262c3f; color: var(--text); }
+    .subpanel { display: none; flex-direction: column; gap: 10px; }
+    .subpanel.active { display: flex; }
   </style>
 </head>
 <body>
@@ -1608,15 +1753,17 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
       </div>
 
-      <!-- TAB 3: LOCAL FILES -->
+      <!-- TAB 3: LOCAL MEDIA LIBRARY, SCANNER & BROWSER -->
       <div id="tab-local" class="tab-panel">
-        <div class="row">
-          <div class="grow">
-            <label for="localDirInput">Folder on This Computer</label>
-            <input id="localDirInput" type="text" placeholder="/home/deck/Videos" />
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div class="pill-row" id="localSubTabs">
+            <button class="pill-btn active" type="button" data-localview="library">Media Library (<span id="libCount">0</span>)</button>
+            <button class="pill-btn" type="button" data-localview="folders">Scan Folders</button>
+            <button class="pill-btn" type="button" data-localview="browse">Folder Browser</button>
           </div>
-          <button id="localLoadBtn" class="btn-secondary" type="button">Open Folder</button>
+          <button id="scanLibraryBtn" class="btn-primary btn-sm" type="button">Scan Media</button>
         </div>
+
         <label class="checkbox-row">
           <input id="localForceRemux" type="checkbox" />
           <span>Force ffmpeg HLS remux (MKV/WebM/AVI are remuxed automatically)</span>
@@ -1625,8 +1772,66 @@ HTML_PAGE = """<!DOCTYPE html>
           <input id="localSubtitles" type="checkbox" checked />
           <span>Auto-load matching .srt / .vtt subtitles (native on Chromecast, burned-in on Roku/Apple TV/Fire TV)</span>
         </label>
-        <div id="localList" class="list-box">
-          <div class="list-item"><span class="list-item-sub">Loading folder...</span></div>
+
+        <!-- SUBVIEW A: MEDIA LIBRARY MENU -->
+        <div id="localview-library" class="subpanel active">
+          <div class="pill-row" id="libCategoryPills">
+            <button class="pill-btn active" type="button" data-cat="all">All</button>
+            <button class="pill-btn" type="button" data-cat="movie">Movies</button>
+            <button class="pill-btn" type="button" data-cat="tv">TV Shows</button>
+            <button class="pill-btn" type="button" data-cat="recent">Recent</button>
+            <button class="pill-btn" type="button" data-cat="subtitles">With Subtitles</button>
+          </div>
+          <div class="row">
+            <div class="grow">
+              <input id="libSearchInput" type="text" placeholder="Search your local media library..." />
+            </div>
+            <select id="libFolderFilter" style="width:150px">
+              <option value="">All Folders</option>
+            </select>
+            <select id="libSortSelect" style="width:135px">
+              <option value="title">Name A–Z</option>
+              <option value="newest">Newest First</option>
+              <option value="largest">Largest First</option>
+            </select>
+          </div>
+          <div id="libraryList" class="list-box">
+            <div class="list-item"><span class="list-item-sub">Click "Scan Media" or add folders in "Scan Folders" to build your library.</span></div>
+          </div>
+        </div>
+
+        <!-- SUBVIEW B: MANAGE SCAN FOLDERS -->
+        <div id="localview-folders" class="subpanel">
+          <div>
+            <label>Quick-Add Common Folders &amp; External Drives / SD Cards</label>
+            <div id="suggestedFoldersRow" class="pill-row"></div>
+          </div>
+          <div class="row">
+            <div class="grow">
+              <label for="addMediaFolderInput">Add Custom Media Folder Path</label>
+              <input id="addMediaFolderInput" type="text" placeholder="/home/deck/Videos or /run/media/..." />
+            </div>
+            <button id="addMediaFolderBtn" class="btn-secondary" type="button">Add Folder</button>
+          </div>
+          <label style="margin:2px 0 0">Saved Scan Folders</label>
+          <div id="savedFoldersList" class="list-box">
+            <div class="list-item"><span class="list-item-sub">No folders added yet. Click a quick-add folder above or enter a path.</span></div>
+          </div>
+        </div>
+
+        <!-- SUBVIEW C: FOLDER BROWSER -->
+        <div id="localview-browse" class="subpanel">
+          <div class="row">
+            <div class="grow">
+              <label for="localDirInput">Folder on This Computer</label>
+              <input id="localDirInput" type="text" placeholder="/home/deck/Videos" />
+            </div>
+            <button id="localLoadBtn" class="btn-secondary" type="button">Open</button>
+            <button id="addCurrentDirBtn" class="btn-primary" type="button">+ Add to Library</button>
+          </div>
+          <div id="localList" class="list-box">
+            <div class="list-item"><span class="list-item-sub">Loading folder...</span></div>
+          </div>
         </div>
       </div>
 
@@ -1807,12 +2012,25 @@ HTML_PAGE = """<!DOCTYPE html>
     let captureCastSent = false;
     let captureUploadChain = Promise.resolve();
 
-    // Local files elements
+    // Local files & library elements
     const localDirInput = document.getElementById('localDirInput');
     const localLoadBtn = document.getElementById('localLoadBtn');
+    const addCurrentDirBtn = document.getElementById('addCurrentDirBtn');
     const localForceRemux = document.getElementById('localForceRemux');
     const localList = document.getElementById('localList');
+    const scanLibraryBtn = document.getElementById('scanLibraryBtn');
+    const libCount = document.getElementById('libCount');
+    const libSearchInput = document.getElementById('libSearchInput');
+    const libFolderFilter = document.getElementById('libFolderFilter');
+    const libSortSelect = document.getElementById('libSortSelect');
+    const libraryList = document.getElementById('libraryList');
+    const suggestedFoldersRow = document.getElementById('suggestedFoldersRow');
+    const addMediaFolderInput = document.getElementById('addMediaFolderInput');
+    const addMediaFolderBtn = document.getElementById('addMediaFolderBtn');
+    const savedFoldersList = document.getElementById('savedFoldersList');
     let localLoadedOnce = false;
+    let libraryData = { folders: [], suggested: [], items: [] };
+    let activeLibCategory = 'all';
 
     // IPTV elements
     const m3uUrlInput = document.getElementById('m3uUrlInput');
@@ -1887,6 +2105,7 @@ HTML_PAGE = """<!DOCTYPE html>
         document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
         if (btn.dataset.tab === 'local' && !localLoadedOnce) {
           localLoadedOnce = true;
+          loadLibrary();
           loadLocalDir('');
         }
         if (btn.dataset.tab === 'queue') loadState();
@@ -2543,7 +2762,237 @@ HTML_PAGE = """<!DOCTYPE html>
       });
       if (res.ok) {
         pinOverlay.classList.remove('show');
-        loadCapabilities();
+        // Local Media Library, Scanner & Menu System
+    document.querySelectorAll('#localSubTabs [data-localview]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#localSubTabs [data-localview]').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('#tab-local .subpanel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('localview-' + btn.dataset.localview).classList.add('active');
+        if (btn.dataset.localview === 'browse' && !localDirInput.value) loadLocalDir('');
+      });
+    });
+
+    document.querySelectorAll('#libCategoryPills [data-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#libCategoryPills [data-cat]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeLibCategory = btn.dataset.cat;
+        renderLibrary();
+      });
+    });
+
+    function renderFoldersManager() {
+      const savedPaths = new Set((libraryData.folders || []).map((f) => f.path));
+
+      // Suggested quick-add chips (including detected external drives / SD cards)
+      suggestedFoldersRow.innerHTML = '';
+      for (const s of libraryData.suggested || []) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = savedPaths.has(s.path) ? 'pill-btn active' : 'pill-btn';
+        chip.textContent = (savedPaths.has(s.path) ? '✓ ' : '+ ') + s.label;
+        chip.title = s.path;
+        chip.onclick = () => addLibraryFolder(s.path, s.label);
+        suggestedFoldersRow.appendChild(chip);
+      }
+
+      // Folder filter dropdown in Library view
+      const prevFilter = libFolderFilter.value;
+      libFolderFilter.innerHTML = '<option value="">All Folders</option>';
+      for (const f of libraryData.folders || []) {
+        const opt = document.createElement('option');
+        opt.value = f.label;
+        opt.textContent = f.label;
+        libFolderFilter.appendChild(opt);
+      }
+      libFolderFilter.value = prevFilter;
+
+      // Saved scan folders list
+      savedFoldersList.innerHTML = '';
+      if (!(libraryData.folders || []).length) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const sp = document.createElement('span');
+        sp.className = 'list-item-sub';
+        sp.textContent = 'No media folders saved yet. Click a quick-add button above or add a path.';
+        row.appendChild(sp);
+        savedFoldersList.appendChild(row);
+        return;
+      }
+      for (const f of libraryData.folders) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const main = document.createElement('div');
+        main.className = 'list-item-main';
+        const t = document.createElement('div');
+        t.className = 'list-item-title';
+        t.textContent = '📁 ' + f.label;
+        const sub = document.createElement('div');
+        sub.className = 'list-item-sub';
+        sub.textContent = f.path;
+        main.appendChild(t);
+        main.appendChild(sub);
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'btn-secondary btn-sm';
+        rm.textContent = 'Remove';
+        rm.onclick = () => removeLibraryFolder(f.path);
+        row.appendChild(main);
+        row.appendChild(rm);
+        savedFoldersList.appendChild(row);
+      }
+    }
+
+    function renderLibrary() {
+      const allItems = libraryData.items || [];
+      libCount.textContent = String(allItems.length);
+      const q = libSearchInput.value.trim().toLowerCase();
+      const folderFilter = libFolderFilter.value;
+      const sortMode = libSortSelect.value;
+
+      let filtered = allItems.filter((item) => {
+        if (activeLibCategory === 'movie' && item.category !== 'movie') return false;
+        if (activeLibCategory === 'tv' && item.category !== 'tv') return false;
+        if (activeLibCategory === 'subtitles' && !item.subtitle) return false;
+        if (folderFilter && item.folder_label !== folderFilter) return false;
+        if (q) {
+          const hay = `${item.title} ${item.name} ${item.subfolder} ${item.folder_label}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (activeLibCategory === 'recent' || sortMode === 'newest') {
+        filtered = [...filtered].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+      } else if (sortMode === 'largest') {
+        filtered = [...filtered].sort((a, b) => (b.size_mb || 0) - (a.size_mb || 0));
+      } else {
+        filtered = [...filtered].sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+      }
+
+      libraryList.innerHTML = '';
+      if (!filtered.length) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const sp = document.createElement('span');
+        sp.className = 'list-item-sub';
+        sp.textContent = allItems.length
+          ? 'No videos match your current filter/search.'
+          : 'Library is empty. Pick folders in "Scan Folders" and click "Scan Media".';
+        row.appendChild(sp);
+        libraryList.appendChild(row);
+        return;
+      }
+
+      for (const v of filtered.slice(0, 250)) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const main = document.createElement('div');
+        main.className = 'list-item-main';
+        const t = document.createElement('div');
+        t.className = 'list-item-title';
+        t.textContent = (v.category === 'tv' ? '📺 ' : '🎬 ') + v.title;
+        const parts = [v.folder_label];
+        if (v.subfolder) parts.push(v.subfolder);
+        parts.push(`${v.size_mb} MB`);
+        parts.push(v.ext.toUpperCase());
+        if (v.subtitle) parts.push('CC');
+        if (v.needs_remux) parts.push('auto HLS');
+        const sub = document.createElement('div');
+        sub.className = 'list-item-sub';
+        sub.textContent = parts.join(' • ');
+        main.appendChild(t);
+        main.appendChild(sub);
+
+        const grp = document.createElement('div');
+        grp.className = 'btn-group';
+        grp.appendChild(mkBtn('Cast', 'btn-primary btn-sm', () => castLocalFile(v.path, v.title)));
+        grp.appendChild(mkBtn('+ Q', 'btn-secondary btn-sm', () => addToQueue(v.title, v.path, 'local')));
+        grp.appendChild(mkBtn('★', 'btn-secondary btn-sm', () => addFavorite(v.title, v.path, 'local')));
+
+        row.appendChild(main);
+        row.appendChild(grp);
+        libraryList.appendChild(row);
+      }
+    }
+
+    async function loadLibrary() {
+      try {
+        const res = await fetch('/api/local/library');
+        if (!res.ok) return;
+        libraryData = await res.json();
+        renderFoldersManager();
+        renderLibrary();
+      } catch {}
+    }
+
+    async function addLibraryFolder(path, label = '') {
+      if (!path) return setStatus('Enter a folder path first.', 'err');
+      try {
+        const res = await fetch('/api/local/folders/add', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, label }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not add folder');
+        libraryData = data;
+        addMediaFolderInput.value = '';
+        renderFoldersManager();
+        setStatus(`Added folder "${path}". Click "Scan Media" to index videos.`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
+    async function removeLibraryFolder(path) {
+      try {
+        const res = await fetch('/api/local/folders/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        });
+        if (res.ok) {
+          libraryData = await res.json();
+          renderFoldersManager();
+          setStatus('Removed folder from scan list.', 'info');
+        }
+      } catch {}
+    }
+
+    async function scanMediaLibrary() {
+      scanLibraryBtn.disabled = true;
+      scanLibraryBtn.textContent = 'Scanning...';
+      setStatus('Scanning saved media folders...', 'info');
+      try {
+        const res = await fetch('/api/local/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Scan failed');
+        libraryData = data;
+        renderFoldersManager();
+        renderLibrary();
+        setStatus(`Scan complete! Indexed ${data.scanned_count} video(s) across ${(data.folders || []).length} folder(s).`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      } finally {
+        scanLibraryBtn.disabled = false;
+        scanLibraryBtn.textContent = 'Scan Media';
+      }
+    }
+
+    scanLibraryBtn.addEventListener('click', scanMediaLibrary);
+    addMediaFolderBtn.addEventListener('click', () => addLibraryFolder(addMediaFolderInput.value.trim()));
+    addCurrentDirBtn.addEventListener('click', () => addLibraryFolder(localDirInput.value.trim()));
+    libSearchInput.addEventListener('input', renderLibrary);
+    libFolderFilter.addEventListener('change', renderLibrary);
+    libSortSelect.addEventListener('change', renderLibrary);
+
+    loadCapabilities();
         applyDeviceTab(activeDevice, true);
       } else {
         pinErr.textContent = 'Incorrect PIN. Check the PIN shown on your computer.';
@@ -2581,6 +3030,236 @@ HTML_PAGE = """<!DOCTYPE html>
       encoderBar.classList.remove('show');
       setStatus('Stopped active ffmpeg stream.', 'info');
     });
+
+    // Local Media Library, Scanner & Menu System
+    document.querySelectorAll('#localSubTabs [data-localview]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#localSubTabs [data-localview]').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('#tab-local .subpanel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('localview-' + btn.dataset.localview).classList.add('active');
+        if (btn.dataset.localview === 'browse' && !localDirInput.value) loadLocalDir('');
+      });
+    });
+
+    document.querySelectorAll('#libCategoryPills [data-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#libCategoryPills [data-cat]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeLibCategory = btn.dataset.cat;
+        renderLibrary();
+      });
+    });
+
+    function renderFoldersManager() {
+      const savedPaths = new Set((libraryData.folders || []).map((f) => f.path));
+
+      // Suggested quick-add chips (including detected external drives / SD cards)
+      suggestedFoldersRow.innerHTML = '';
+      for (const s of libraryData.suggested || []) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = savedPaths.has(s.path) ? 'pill-btn active' : 'pill-btn';
+        chip.textContent = (savedPaths.has(s.path) ? '✓ ' : '+ ') + s.label;
+        chip.title = s.path;
+        chip.onclick = () => addLibraryFolder(s.path, s.label);
+        suggestedFoldersRow.appendChild(chip);
+      }
+
+      // Folder filter dropdown in Library view
+      const prevFilter = libFolderFilter.value;
+      libFolderFilter.innerHTML = '<option value="">All Folders</option>';
+      for (const f of libraryData.folders || []) {
+        const opt = document.createElement('option');
+        opt.value = f.label;
+        opt.textContent = f.label;
+        libFolderFilter.appendChild(opt);
+      }
+      libFolderFilter.value = prevFilter;
+
+      // Saved scan folders list
+      savedFoldersList.innerHTML = '';
+      if (!(libraryData.folders || []).length) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const sp = document.createElement('span');
+        sp.className = 'list-item-sub';
+        sp.textContent = 'No media folders saved yet. Click a quick-add button above or add a path.';
+        row.appendChild(sp);
+        savedFoldersList.appendChild(row);
+        return;
+      }
+      for (const f of libraryData.folders) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const main = document.createElement('div');
+        main.className = 'list-item-main';
+        const t = document.createElement('div');
+        t.className = 'list-item-title';
+        t.textContent = '📁 ' + f.label;
+        const sub = document.createElement('div');
+        sub.className = 'list-item-sub';
+        sub.textContent = f.path;
+        main.appendChild(t);
+        main.appendChild(sub);
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'btn-secondary btn-sm';
+        rm.textContent = 'Remove';
+        rm.onclick = () => removeLibraryFolder(f.path);
+        row.appendChild(main);
+        row.appendChild(rm);
+        savedFoldersList.appendChild(row);
+      }
+    }
+
+    function renderLibrary() {
+      const allItems = libraryData.items || [];
+      libCount.textContent = String(allItems.length);
+      const q = libSearchInput.value.trim().toLowerCase();
+      const folderFilter = libFolderFilter.value;
+      const sortMode = libSortSelect.value;
+
+      let filtered = allItems.filter((item) => {
+        if (activeLibCategory === 'movie' && item.category !== 'movie') return false;
+        if (activeLibCategory === 'tv' && item.category !== 'tv') return false;
+        if (activeLibCategory === 'subtitles' && !item.subtitle) return false;
+        if (folderFilter && item.folder_label !== folderFilter) return false;
+        if (q) {
+          const hay = `${item.title} ${item.name} ${item.subfolder} ${item.folder_label}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (activeLibCategory === 'recent' || sortMode === 'newest') {
+        filtered = [...filtered].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+      } else if (sortMode === 'largest') {
+        filtered = [...filtered].sort((a, b) => (b.size_mb || 0) - (a.size_mb || 0));
+      } else {
+        filtered = [...filtered].sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+      }
+
+      libraryList.innerHTML = '';
+      if (!filtered.length) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const sp = document.createElement('span');
+        sp.className = 'list-item-sub';
+        sp.textContent = allItems.length
+          ? 'No videos match your current filter/search.'
+          : 'Library is empty. Pick folders in "Scan Folders" and click "Scan Media".';
+        row.appendChild(sp);
+        libraryList.appendChild(row);
+        return;
+      }
+
+      for (const v of filtered.slice(0, 250)) {
+        const row = document.createElement('div');
+        row.className = 'list-item';
+        const main = document.createElement('div');
+        main.className = 'list-item-main';
+        const t = document.createElement('div');
+        t.className = 'list-item-title';
+        t.textContent = (v.category === 'tv' ? '📺 ' : '🎬 ') + v.title;
+        const parts = [v.folder_label];
+        if (v.subfolder) parts.push(v.subfolder);
+        parts.push(`${v.size_mb} MB`);
+        parts.push(v.ext.toUpperCase());
+        if (v.subtitle) parts.push('CC');
+        if (v.needs_remux) parts.push('auto HLS');
+        const sub = document.createElement('div');
+        sub.className = 'list-item-sub';
+        sub.textContent = parts.join(' • ');
+        main.appendChild(t);
+        main.appendChild(sub);
+
+        const grp = document.createElement('div');
+        grp.className = 'btn-group';
+        grp.appendChild(mkBtn('Cast', 'btn-primary btn-sm', () => castLocalFile(v.path, v.title)));
+        grp.appendChild(mkBtn('+ Q', 'btn-secondary btn-sm', () => addToQueue(v.title, v.path, 'local')));
+        grp.appendChild(mkBtn('★', 'btn-secondary btn-sm', () => addFavorite(v.title, v.path, 'local')));
+
+        row.appendChild(main);
+        row.appendChild(grp);
+        libraryList.appendChild(row);
+      }
+    }
+
+    async function loadLibrary() {
+      try {
+        const res = await fetch('/api/local/library');
+        if (!res.ok) return;
+        libraryData = await res.json();
+        renderFoldersManager();
+        renderLibrary();
+      } catch {}
+    }
+
+    async function addLibraryFolder(path, label = '') {
+      if (!path) return setStatus('Enter a folder path first.', 'err');
+      try {
+        const res = await fetch('/api/local/folders/add', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, label }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not add folder');
+        libraryData = data;
+        addMediaFolderInput.value = '';
+        renderFoldersManager();
+        setStatus(`Added folder "${path}". Click "Scan Media" to index videos.`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      }
+    }
+
+    async function removeLibraryFolder(path) {
+      try {
+        const res = await fetch('/api/local/folders/remove', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        });
+        if (res.ok) {
+          libraryData = await res.json();
+          renderFoldersManager();
+          setStatus('Removed folder from scan list.', 'info');
+        }
+      } catch {}
+    }
+
+    async function scanMediaLibrary() {
+      scanLibraryBtn.disabled = true;
+      scanLibraryBtn.textContent = 'Scanning...';
+      setStatus('Scanning saved media folders...', 'info');
+      try {
+        const res = await fetch('/api/local/scan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Scan failed');
+        libraryData = data;
+        renderFoldersManager();
+        renderLibrary();
+        setStatus(`Scan complete! Indexed ${data.scanned_count} video(s) across ${(data.folders || []).length} folder(s).`, 'ok');
+      } catch (err) {
+        setStatus(err.message, 'err');
+      } finally {
+        scanLibraryBtn.disabled = false;
+        scanLibraryBtn.textContent = 'Scan Media';
+      }
+    }
+
+    scanLibraryBtn.addEventListener('click', scanMediaLibrary);
+    addMediaFolderBtn.addEventListener('click', () => addLibraryFolder(addMediaFolderInput.value.trim()));
+    addCurrentDirBtn.addEventListener('click', () => addLibraryFolder(localDirInput.value.trim()));
+    libSearchInput.addEventListener('input', renderLibrary);
+    libFolderFilter.addEventListener('change', renderLibrary);
+    libSortSelect.addEventListener('change', renderLibrary);
 
     loadCapabilities();
     applyDeviceTab(activeDevice, true);
@@ -2760,6 +3439,17 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 self._send_json(200, list_local_directory(dir_arg))
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/local/library":
+            self._send_json(
+                200,
+                {
+                    "folders": STATE_STORE.get_media_folders(),
+                    "suggested": get_suggested_media_folders(),
+                    "items": STATE_STORE.get_media_library(),
+                },
+            )
             return
 
         self.send_error(404, "Not Found")
@@ -2994,6 +3684,46 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/local/cast":
             self._handle_local_cast(body)
+            return
+
+        if parsed.path == "/api/local/folders/add":
+            folder_path = str(body.get("path", "")).strip()
+            label = str(body.get("label", "")).strip()
+            try:
+                p = Path(folder_path).expanduser().resolve()
+                if not p.is_dir():
+                    raise ValueError(f"Folder not found: {folder_path}")
+                folders = STATE_STORE.add_media_folder(str(p), label)
+                self._send_json(
+                    200,
+                    {
+                        "folders": folders,
+                        "suggested": get_suggested_media_folders(),
+                        "items": STATE_STORE.get_media_library(),
+                    },
+                )
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/local/folders/remove":
+            folder_path = str(body.get("path", "")).strip()
+            folders = STATE_STORE.remove_media_folder(folder_path)
+            self._send_json(
+                200,
+                {
+                    "folders": folders,
+                    "suggested": get_suggested_media_folders(),
+                    "items": STATE_STORE.get_media_library(),
+                },
+            )
+            return
+
+        if parsed.path == "/api/local/scan":
+            try:
+                self._send_json(200, scan_media_library())
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path == "/api/m3u/parse":

@@ -27,6 +27,8 @@ class StateStore:
             "history": [],
             "favorites": [],
             "queue": [],
+            "media_folders": [],
+            "media_library": [],
         }
         self._load()
 
@@ -35,7 +37,7 @@ class StateStore:
             if self.path.is_file():
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(data, dict):
-                    for key in ("history", "favorites", "queue"):
+                    for key in ("history", "favorites", "queue", "media_folders", "media_library"):
                         if isinstance(data.get(key), list):
                             self._state[key] = data[key]
         except Exception:
@@ -147,3 +149,38 @@ class StateStore:
         with self._lock:
             self._state["queue"] = []
             self._save_locked()
+
+    # --- Local Media Folders & Scanned Library ---
+
+    def get_media_folders(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._state["media_folders"])
+
+    def add_media_folder(self, path: str, label: str = "") -> list[dict[str, Any]]:
+        norm = str(Path(path).expanduser().resolve())
+        name = label.strip() or Path(norm).name or norm
+        with self._lock:
+            self._state["media_folders"] = [
+                f for f in self._state["media_folders"] if f.get("path") != norm
+            ]
+            self._state["media_folders"].append({"path": norm, "label": name})
+            self._save_locked()
+            return list(self._state["media_folders"])
+
+    def remove_media_folder(self, path: str) -> list[dict[str, Any]]:
+        with self._lock:
+            self._state["media_folders"] = [
+                f for f in self._state["media_folders"] if f.get("path") != path
+            ]
+            self._save_locked()
+            return list(self._state["media_folders"])
+
+    def get_media_library(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._state["media_library"])
+
+    def set_media_library(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        with self._lock:
+            self._state["media_library"] = items[:3000]
+            self._save_locked()
+            return list(self._state["media_library"])
