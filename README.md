@@ -205,7 +205,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 
 ### Network & Access Control
 - **Localhost-only control by default:** The web UI (`/`) and all control/file-browsing APIs (`/api/*`) only accept connections from `localhost` (`127.0.0.1` / `::1`) unless `--allow-lan-ui` is explicitly passed. Only active media streaming routes (`/hls/*`, `/local/*`, `/sub/*`, `/proxy/*`) are served to the LAN so your TV or streaming stick can fetch playback streams.
-- **Phone Remote PIN & brute-force lockout:** When `--allow-lan-ui` is enabled, LAN clients must authenticate with a 4-digit PIN (auto-generated unless `--pin` is set) using an `HttpOnly; SameSite=Lax` session cookie (`caster_auth`), protected by per-IP rate limiting (5 failed attempts triggers a 60-second lockout).
+- **Phone Remote PIN, concurrency, & token lifecycle:** When `--allow-lan-ui` is enabled, LAN clients authenticate with a 4-digit PIN (auto-generated unless `--pin` is set) using an `HttpOnly; SameSite=Lax` session cookie (`caster_auth`) with a 24-hour TTL and FIFO eviction, guarded by thread-safe locking (`AUTH_LOCK`), per-IP rate limiting (5 failed attempts triggers a 60-second lockout), and bounded failure tracking (256 IP cap).
 - **Optional self-signed HTTPS for Phone Remote (`--https`):** Pass `--allow-lan-ui --https` to serve the UI and Phone Remote over TLS 1.2+ on port `8443` (with `Secure` PIN cookies, `0600` private key permissions, and an automatic `https://` QR code) while keeping port `8088` on HTTP strictly for TV media stream delivery.
 - **Host-only local installation:** `POST /api/vlc-plugin/install` is restricted to `localhost` even when `--allow-lan-ui` is enabled, so Phone Remote LAN clients cannot write files to the host computer.
 
@@ -216,7 +216,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Browser hardening headers:** Responses include `X-Content-Type-Options: nosniff` on API/UI responses and `X-Frame-Options: DENY` on `/` to prevent clickjacking.
 
 ### Input, File, & Plugin Safety
-- **Target & input validation:** Casting and remote control targets are restricted to private/local IP addresses; URLs, `format_id`, JSON payloads, HTTP `Range` offsets, and forwarded media headers are validated and sanitized against CRLF/protocol/shell injection (`shlex.quote` for ADB, XML escaping for DLNA).
+- **Target, SSDP/DLNA, & CLI validation:** Casting, remote control, and SSDP/DLNA discovery URLs are restricted to private/local IP addresses with a 512 KB cap on discovery XML responses; subprocess calls (`ffprobe`, `yt-dlp`, `streamlink`) pass `--` option terminators before URLs/filenames; URLs, `format_id`, JSON payloads, HTTP `Range` offsets (including suffix ranges & empty files), and forwarded media headers are validated and sanitized against CRLF/protocol/shell injection (`shlex.quote` for ADB, XML escaping for DLNA).
 - **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
