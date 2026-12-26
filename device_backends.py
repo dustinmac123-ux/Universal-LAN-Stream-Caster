@@ -31,13 +31,22 @@ ROKU_NATIVE_APPS = {
     "vimeo": "13842",
     "tubi": "41468",
 }
+ROKU_SHORTCUT_APPS = {
+    "netflix": {"app_id": "12", "name": "Netflix"},
+    "youtube": {"app_id": "837", "name": "YouTube"},
+    "disneyplus": {"app_id": "291097", "name": "Disney+"},
+    "tubi": {"app_id": "41468", "name": "Tubi"},
+}
 
 ALLOWED_DEVICE_TYPES = {"roku", "chromecast", "appletv", "firetv"}
 ALLOWED_REMOTE_KEYS = {
+    "Power",
     "Play",
     "Rev",
     "Fwd",
     "InstantReplay",
+    "Info",
+    "Search",
     "Back",
     "Home",
     "VolumeDown",
@@ -48,6 +57,8 @@ ALLOWED_REMOTE_KEYS = {
     "Left",
     "Right",
     "Select",
+    "Backspace",
+    "Enter",
 }
 
 # Cache discovered DLNA control URLs by IP (ip -> avtransport_control_url)
@@ -246,6 +257,30 @@ def launch_native_roku_app(roku_ip: str, app_info: dict[str, str]) -> None:
     if app_info.get("media_type"):
         params["mediaType"] = app_info["media_type"]
     _roku_post(roku_ip, f"/launch/{app_info['app_id']}?{urllib.parse.urlencode(params)}")
+
+
+def launch_roku_shortcut(roku_ip: str, app_key: str) -> dict[str, str]:
+    key = (app_key or "").strip().lower()
+    app = ROKU_SHORTCUT_APPS.get(key)
+    if not app:
+        raise ValueError(f"Unsupported Roku channel shortcut: {app_key!r}")
+    _roku_post(roku_ip, f"/launch/{app['app_id']}")
+    return app
+
+
+def send_roku_text(roku_ip: str, text: str) -> int:
+    """Send literal characters to a Roku on-screen keyboard via ECP Lit_ keypresses."""
+    roku_ip = validate_lan_ip(roku_ip, "Roku IP")
+    if not text or len(text) > 200:
+        raise ValueError("Text must be between 1 and 200 characters.")
+    sent = 0
+    for ch in text:
+        if ch in ("\r", "\n"):
+            continue
+        encoded = urllib.parse.quote(ch, safe="")
+        _roku_post(roku_ip, f"/keypress/Lit_{encoded}")
+        sent += 1
+    return sent
 
 
 def _cast_roku(ip: str, stream_url: str, title: str, video_format: str) -> None:

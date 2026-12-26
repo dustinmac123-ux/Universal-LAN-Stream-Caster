@@ -1743,6 +1743,26 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
             return
 
+        if parsed.path == "/api/roku/launch":
+            target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
+            app_key = str(body.get("app", "")).strip().lower()
+            try:
+                app = backends.launch_roku_shortcut(target_ip, app_key)
+                self._send_json(200, {"ok": True, "app": app["name"]})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
+        if parsed.path == "/api/roku/text":
+            target_ip = str(body.get("target_ip") or body.get("roku_ip") or "").strip()
+            text = str(body.get("text", ""))
+            try:
+                sent = backends.send_roku_text(target_ip, text)
+                self._send_json(200, {"ok": True, "sent": sent})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+
         self.send_error(404, "Not Found")
 
     def _handle_extract_or_cast(self, body: dict[str, Any], do_cast: bool) -> None:

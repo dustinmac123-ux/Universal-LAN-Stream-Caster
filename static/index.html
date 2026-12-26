@@ -347,6 +347,88 @@
         <button class="btn-secondary" type="button" data-key="VolumeUp">Vol +</button>
       </div>
     </div>
+    <div class="card" id="rokuRemoteSection">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div>
+          <label style="margin:0;font-size:0.95rem;color:var(--text)">Roku Remote</label>
+          <div class="hint">Full Roku TV / Stick remote over Wi-Fi (uses your Roku IP above).</div>
+        </div>
+        <button id="toggleRokuRemoteBtn" class="btn-secondary btn-sm" type="button">Hide Remote</button>
+      </div>
+
+      <div id="rokuRemoteBodyWrap" class="roku-remote-layout">
+        <div class="roku-remote-stage">
+          <div class="roku-remote-body" aria-label="Roku Remote">
+            <div id="rokuLed" class="roku-led" title="IR / Wi-Fi Activity"></div>
+
+            <button class="rk-btn rk-power" type="button" data-roku-key="Power" title="Power">&#9211;</button>
+
+            <div class="rk-row-2">
+              <button class="rk-btn rk-pill" type="button" data-roku-key="Back" title="Back">&#8592;</button>
+              <button class="rk-btn rk-pill" type="button" data-roku-key="Home" title="Home">&#8962;</button>
+            </div>
+
+            <div class="rk-dpad">
+              <button class="rk-dpad-btn rk-up" type="button" data-roku-key="Up" title="Up">&#9650;</button>
+              <button class="rk-dpad-btn rk-left" type="button" data-roku-key="Left" title="Left">&#9664;</button>
+              <button class="rk-dpad-btn rk-ok" type="button" data-roku-key="Select" title="OK / Select">OK</button>
+              <button class="rk-dpad-btn rk-right" type="button" data-roku-key="Right" title="Right">&#9654;</button>
+              <button class="rk-dpad-btn rk-down" type="button" data-roku-key="Down" title="Down">&#9660;</button>
+            </div>
+
+            <div class="rk-row-3">
+              <button class="rk-btn rk-round" type="button" data-roku-key="InstantReplay" title="Instant Replay">&#8634;</button>
+              <button class="rk-btn rk-round" type="button" data-roku-key="Search" title="Search">&#128269;</button>
+              <button class="rk-btn rk-round" type="button" data-roku-key="Info" title="Options (*)">&#10033;</button>
+            </div>
+
+            <div class="rk-row-3">
+              <button class="rk-btn rk-round" type="button" data-roku-key="Rev" title="Rewind">&#9194;</button>
+              <button class="rk-btn rk-round rk-play" type="button" data-roku-key="Play" title="Play / Pause">&#9199;</button>
+              <button class="rk-btn rk-round" type="button" data-roku-key="Fwd" title="Fast Forward">&#9193;</button>
+            </div>
+
+            <div class="rk-apps-grid">
+              <button class="rk-btn rk-app rk-app-netflix" type="button" data-roku-app="netflix">NETFLIX</button>
+              <button class="rk-btn rk-app rk-app-youtube" type="button" data-roku-app="youtube">YouTube</button>
+              <button class="rk-btn rk-app rk-app-disney" type="button" data-roku-app="disneyplus">Disney+</button>
+              <button class="rk-btn rk-app rk-app-tubi" type="button" data-roku-app="tubi">tubi</button>
+            </div>
+
+            <div class="roku-brand-mark">Roku</div>
+          </div>
+
+          <div class="roku-side-rocker" aria-label="Volume Controls">
+            <button class="rk-side-btn" type="button" data-roku-key="VolumeUp" title="Volume Up">+</button>
+            <button class="rk-side-btn" type="button" data-roku-key="VolumeDown" title="Volume Down">&minus;</button>
+            <button class="rk-side-btn rk-side-mute" type="button" data-roku-key="VolumeMute" title="Mute">&#128263;</button>
+          </div>
+          <div class="roku-fabric-tag">Roku</div>
+        </div>
+
+        <div class="roku-remote-sidepanel">
+          <div>
+            <label for="rokuTextInput">Type on Roku Keyboard</label>
+            <div class="row" style="gap:6px">
+              <input id="rokuTextInput" type="text" class="grow" placeholder="Type search text for Roku..." maxlength="200" autocomplete="off" />
+              <button id="rokuTextSendBtn" class="btn-primary btn-sm" type="button">Send</button>
+            </div>
+            <div class="btn-row" style="margin-top:8px">
+              <button class="btn-secondary btn-sm" type="button" data-roku-key="Backspace">&#9003; Backspace</button>
+              <button class="btn-secondary btn-sm" type="button" data-roku-key="Enter">&#8629; Enter</button>
+            </div>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="rokuKeyboardNav" type="checkbox" />
+            <span>Enable keyboard control (Arrows, Enter, Backspace, Space)</span>
+          </label>
+
+          <div id="rokuRemoteStatus" class="roku-remote-status">Ready — select or enter your Roku IP above.</div>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <label style="margin:0">Companion Plugins &amp; Extensions</label>
       <div class="hint">Install plugins to cast directly from VLC Media Player or Firefox browser tabs.</div>

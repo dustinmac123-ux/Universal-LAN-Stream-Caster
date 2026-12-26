@@ -209,6 +209,63 @@ class StaticAssetServingTests(unittest.TestCase):
         status, _, _ = self._get("/static/app.js", headers={"Host": f"evil.example:{self.port}"})
         self.assertEqual(status, 403)
 
+    def test_roku_remote_ui_and_endpoints(self) -> None:
+        import json
+        from unittest import mock
+
+        status, _, html = self._get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b'id="rokuRemoteSection"', html)
+        self.assertIn(b'data-roku-key="Power"', html)
+        self.assertIn(b'data-roku-key="Select"', html)
+        self.assertIn(b'data-roku-app="netflix"', html)
+        self.assertIn(b'id="rokuTextInput"', html)
+
+        with mock.patch.object(backends, "_roku_post") as mock_post:
+            # Launch shortcut channel
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/roku/launch",
+                body=json.dumps({"target_ip": "192.168.1.50", "app": "youtube"}),
+                headers={"Host": f"localhost:{self.port}", "Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(data["app"], "YouTube")
+            mock_post.assert_called_with("192.168.1.50", "/launch/837")
+
+            # Send keyboard text
+            mock_post.reset_mock()
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/roku/text",
+                body=json.dumps({"target_ip": "192.168.1.50", "text": "hi!"}),
+                headers={"Host": f"localhost:{self.port}", "Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(data["sent"], 3)
+            self.assertEqual(mock_post.call_count, 3)
+
+            # Unsupported channel rejected
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/roku/launch",
+                body=json.dumps({"target_ip": "192.168.1.50", "app": "unknown"}),
+                headers={"Host": f"localhost:{self.port}", "Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

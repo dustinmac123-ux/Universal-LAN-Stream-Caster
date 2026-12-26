@@ -37,6 +37,8 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
   - Load an `.m3u` / `.m3u8` playlist URL or paste raw M3U text, search by channel name or group, and cast in one click.
 - **Queue, Favorites & History:**
   - Persistent **Up Next Queue** (with **Play Next**), **Favorites**, and **Recent History** saved locally in `~/.config/universal-lan-caster/state.json`.
+- **Full Roku Remote Section:**
+  - Dedicated physical-style Roku remote built into the web UI with Power, Back/Home, the iconic purple cross D-Pad + OK, Instant Replay, Search, `*` Options, Rewind/Play/Forward, side Volume/Mute rocker, 4 quick-launch channel buttons (Netflix, YouTube, Disney+, Tubi), a Roku on-screen keyboard text sender, and optional PC keyboard arrow navigation.
 - **Phone Remote (QR Code + 4-Digit PIN):**
   - Start with `--allow-lan-ui` (auto-generates a 4-digit PIN, or set your own with `--pin 1234`) and scan the **QR code** in the **Phone Remote** tab to control casting from your phone on the couch.
 - **Companion Browser Extensions (`extension/` for Chrome/Chromium & `extension-firefox/` for Firefox):**
@@ -62,7 +64,7 @@ Universal-LAN-Stream-Caster/
 ├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
 ├── extension-firefox/    # Companion Firefox Manifest V3 extension
 ├── vlc-extension/        # Companion VLC Media Player Lua extension + installer script
-├── tests/                # Automated security, core module, & extension unit tests (43 tests)
+├── tests/                # Automated security, core module, & extension unit tests (44 tests)
 ├── LICENSE               # MIT License
 └── README.md
 ```
@@ -195,7 +197,7 @@ Universal LAN Stream Caster is designed for **trusted home/local networks** and 
 - **Path traversal & archive safety:** Local media and HLS file serving resolve and validate paths against their expected directories; on-the-fly Firefox `.xpi` packaging skips symlinks and hidden dotfiles; dynamic UI lists render via `textContent` to prevent XSS.
 
 ### Verifying Security Locally
-Run the automated security, core module, and extension test suite (43 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, `StateStore`, `HlsRemuxManager`, M3U parsing, `device_backends`, static asset serving, VLC Lua extension & sandbox compatibility, and Firefox `.xpi` packaging):
+Run the automated security, core module, and extension test suite (44 tests covering cross-origin requests, DNS rebinding, `Content-Type` enforcement, PIN auth, `StateStore`, `HlsRemuxManager`, M3U parsing, `device_backends`, Roku Remote endpoints, static asset serving, VLC Lua extension & sandbox compatibility, and Firefox `.xpi` packaging):
 ```bash
 python3 -m unittest discover -s tests -v
 ```

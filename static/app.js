@@ -742,6 +742,145 @@ document.querySelectorAll('[data-key]').forEach((btn) => {
   });
 });
 
+// ---- Dedicated Roku Remote Section ----
+const rokuLed = document.getElementById('rokuLed');
+const rokuRemoteStatus = document.getElementById('rokuRemoteStatus');
+const rokuTextInput = document.getElementById('rokuTextInput');
+const rokuTextSendBtn = document.getElementById('rokuTextSendBtn');
+const rokuKeyboardNav = document.getElementById('rokuKeyboardNav');
+const toggleRokuRemoteBtn = document.getElementById('toggleRokuRemoteBtn');
+const rokuRemoteBodyWrap = document.getElementById('rokuRemoteBodyWrap');
+
+function getRokuIpForRemote() {
+  if (activeDevice === 'roku' && rokuIpInput.value.trim()) {
+    return rokuIpInput.value.trim();
+  }
+  return (localStorage.getItem('caster_ip_roku') || localStorage.getItem('roku_caster_ip') || '').trim();
+}
+
+function setRokuRemoteStatus(msg, kind = '') {
+  if (!rokuRemoteStatus) return;
+  rokuRemoteStatus.textContent = msg;
+  rokuRemoteStatus.className = 'roku-remote-status' + (kind ? ' ' + kind : '');
+}
+
+function blinkRokuLed() {
+  if (!rokuLed) return;
+  rokuLed.classList.add('blink');
+  setTimeout(() => rokuLed.classList.remove('blink'), 180);
+}
+
+async function sendRokuRemoteKey(key) {
+  const rokuIp = getRokuIpForRemote();
+  if (!rokuIp) {
+    setRokuRemoteStatus('Enter or scan your Roku IP in the Roku tab above first.', 'err');
+    return;
+  }
+  blinkRokuLed();
+  try {
+    const res = await fetch('/api/keypress', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device_type: 'roku', target_ip: rokuIp, roku_ip: rokuIp, key }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Keypress failed');
+    setRokuRemoteStatus(`Sent ${key} to Roku (${rokuIp}).`, 'ok');
+  } catch (err) {
+    setRokuRemoteStatus(err.message, 'err');
+  }
+}
+
+document.querySelectorAll('[data-roku-key]').forEach((btn) => {
+  btn.addEventListener('click', () => sendRokuRemoteKey(btn.dataset.rokuKey));
+});
+
+document.querySelectorAll('[data-roku-app]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const rokuIp = getRokuIpForRemote();
+    if (!rokuIp) {
+      setRokuRemoteStatus('Enter or scan your Roku IP in the Roku tab above first.', 'err');
+      return;
+    }
+    blinkRokuLed();
+    try {
+      const res = await fetch('/api/roku/launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_ip: rokuIp, roku_ip: rokuIp, app: btn.dataset.rokuApp }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Channel launch failed');
+      setRokuRemoteStatus(`Launched ${data.app || btn.dataset.rokuApp} on Roku.`, 'ok');
+    } catch (err) {
+      setRokuRemoteStatus(err.message, 'err');
+    }
+  });
+});
+
+async function sendRokuText() {
+  if (!rokuTextInput) return;
+  const text = rokuTextInput.value;
+  if (!text) return;
+  const rokuIp = getRokuIpForRemote();
+  if (!rokuIp) {
+    setRokuRemoteStatus('Enter or scan your Roku IP in the Roku tab above first.', 'err');
+    return;
+  }
+  blinkRokuLed();
+  try {
+    const res = await fetch('/api/roku/text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_ip: rokuIp, roku_ip: rokuIp, text }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to send text');
+    rokuTextInput.value = '';
+    setRokuRemoteStatus(`Typed "${text}" on Roku.`, 'ok');
+  } catch (err) {
+    setRokuRemoteStatus(err.message, 'err');
+  }
+}
+
+if (rokuTextSendBtn) rokuTextSendBtn.addEventListener('click', sendRokuText);
+if (rokuTextInput) {
+  rokuTextInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      sendRokuText();
+    }
+  });
+}
+
+if (toggleRokuRemoteBtn && rokuRemoteBodyWrap) {
+  toggleRokuRemoteBtn.addEventListener('click', () => {
+    const hidden = rokuRemoteBodyWrap.style.display === 'none';
+    rokuRemoteBodyWrap.style.display = hidden ? '' : 'none';
+    toggleRokuRemoteBtn.textContent = hidden ? 'Hide Remote' : 'Show Remote';
+  });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!rokuKeyboardNav || !rokuKeyboardNav.checked) return;
+  const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  const map = {
+    ArrowUp: 'Up',
+    ArrowDown: 'Down',
+    ArrowLeft: 'Left',
+    ArrowRight: 'Right',
+    Enter: 'Select',
+    Backspace: 'Back',
+    ' ': 'Play',
+  };
+  const rokuKey = map[e.key];
+  if (rokuKey) {
+    e.preventDefault();
+    sendRokuRemoteKey(rokuKey);
+  }
+});
+
 // Quality / Resolution Picker
 async function loadFormats() {
   const url = videoUrlInput.value.trim();
