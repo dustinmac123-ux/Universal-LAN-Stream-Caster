@@ -722,11 +722,15 @@ function create_dialog()
     dlg:add_label("Caster Server:", 1, 2, 1, 1)
     w_server_url = dlg:add_text_input(settings.server_url, 2, 2, 3, 1)
 
-    -- Row 3: Target device + Scan
+    -- Row 3: Target device + Scan (add saved device first so VLC pre-selects it)
     dlg:add_label("Target Device:", 1, 3, 1, 1)
     w_device = dlg:add_dropdown(2, 3, 2, 1)
+    local selected_idx = DEVICES[settings.device_idx] and settings.device_idx or 1
+    w_device:add_value(DEVICES[selected_idx].label, selected_idx)
     for i = 1, #DEVICES do
-        w_device:add_value(DEVICES[i].label, i)
+        if i ~= selected_idx then
+            w_device:add_value(DEVICES[i].label, i)
+        end
     end
     dlg:add_button("Scan Network", on_scan_clicked, 4, 3, 1, 1)
 

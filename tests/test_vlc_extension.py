@@ -338,6 +338,29 @@ print("ALL_LUA_CHECKS_PASSED")
             self.assertIn(str(installed_file), data["installed_paths"])
             self.assertTrue(roku_caster.is_vlc_plugin_installed())
 
+        # 4. Non-loopback (LAN Phone Remote) client is rejected with 403 even with ALLOW_LAN_UI=True
+        orig_allow_lan = roku_caster.ALLOW_LAN_UI
+        roku_caster.ALLOW_LAN_UI = True
+        try:
+            with mock.patch.object(roku_caster.RokuCasterHandler, "_is_loopback_client", return_value=False):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                conn.request(
+                    "POST",
+                    "/api/vlc-plugin/install",
+                    body="{}",
+                    headers={
+                        "Host": f"192.168.1.50:{self.port}",
+                        "Origin": f"http://192.168.1.50:{self.port}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 403)
+        finally:
+            roku_caster.ALLOW_LAN_UI = orig_allow_lan
+
     def test_firefox_plugin_download_and_ui_button(self) -> None:
         import http.client
         import io

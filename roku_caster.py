@@ -203,15 +203,18 @@ def get_firefox_manifest_path() -> Path:
 
 def build_firefox_xpi_bytes() -> bytes:
     """Package extension-firefox/ into an in-memory .xpi WebExtension archive."""
-    ext_dir = get_firefox_extension_dir()
+    ext_dir = get_firefox_extension_dir().resolve()
     if not (ext_dir / "manifest.json").is_file():
         raise FileNotFoundError(f"Bundled Firefox extension not found at {ext_dir}")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(ext_dir.rglob("*")):
-            if file_path.is_file():
-                rel = file_path.relative_to(ext_dir).as_posix()
-                zf.write(file_path, arcname=rel)
+            if file_path.is_symlink() or not file_path.is_file():
+                continue
+            if any(part.startswith(".") for part in file_path.relative_to(ext_dir).parts):
+                continue
+            rel = file_path.relative_to(ext_dir).as_posix()
+            zf.write(file_path, arcname=rel)
     return buf.getvalue()
 
 
@@ -3886,6 +3889,9 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/vlc-plugin/install":
+            if not self._is_loopback_client():
+                self._send_json(403, {"error": "VLC plugin installation is only allowed from localhost."})
+                return
             try:
                 self._send_json(200, install_vlc_plugin())
             except Exception as exc:
