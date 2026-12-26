@@ -54,27 +54,38 @@ function recordStream(tabId, url, format, headers) {
   updateBadge(tabId);
 }
 
-chrome.webRequest.onBeforeSendHeaders.addListener(
-  (details) => {
-    if (details.tabId < 0) return;
-    const picked = {};
-    for (const h of details.requestHeaders || []) {
-      const lower = h.name.toLowerCase();
-      if (lower === 'referer' || lower === 'origin' || lower === 'user-agent') {
-        picked[h.name] = h.value || '';
-      }
+function onBeforeSendHeaders(details) {
+  if (details.tabId < 0) return;
+  const picked = {};
+  for (const h of details.requestHeaders || []) {
+    const lower = h.name.toLowerCase();
+    if (lower === 'referer' || lower === 'origin' || lower === 'user-agent') {
+      picked[h.name] = h.value || '';
     }
-    pendingHeaders.set(details.requestId, picked);
-    setTimeout(() => pendingHeaders.delete(details.requestId), 15000);
+  }
+  pendingHeaders.set(details.requestId, picked);
+  setTimeout(() => pendingHeaders.delete(details.requestId), 15000);
 
-    const fmt = classifyMedia(details.url, '');
-    if (fmt) {
-      recordStream(details.tabId, details.url, fmt, picked);
-    }
-  },
-  { urls: ['<all_urls>'] },
-  ['requestHeaders', 'extraHeaders']
-);
+  const fmt = classifyMedia(details.url, '');
+  if (fmt) {
+    recordStream(details.tabId, details.url, fmt, picked);
+  }
+}
+
+try {
+  // Chrome/Chromium supports 'extraHeaders'; Firefox throws if it is passed.
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    onBeforeSendHeaders,
+    { urls: ['<all_urls>'] },
+    ['requestHeaders', 'extraHeaders']
+  );
+} catch {
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    onBeforeSendHeaders,
+    { urls: ['<all_urls>'] },
+    ['requestHeaders']
+  );
+}
 
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {

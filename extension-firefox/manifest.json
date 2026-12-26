@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Universal LAN Stream Caster",
+  "version": "1.0.0",
+  "description": "Detects video streams (.m3u8 / .mp4) playing in Firefox tabs and casts them to Roku, Chromecast, Apple TV, or Fire TV via your local caster server.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "universal-lan-caster@dustinmac123.local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "webRequest",
+    "tabs",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Universal LAN Stream Caster"
+  }
+}

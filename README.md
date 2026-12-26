@@ -31,7 +31,7 @@ Because smart TVs and streaming sticks communicate over local-network discovery 
   - Browse folders on your computer and cast `.mp4`, `.m4v`, and `.mov` files directly with HTTP `Range` seeking, or automatically remux `.mkv`, `.webm`, `.avi`, `.flv`, and `.wmv` via `ffmpeg` to live HLS.
 - **IPTV / `.m3u` Playlists:**
   - Load an `.m3u` / `.m3u8` playlist URL or paste raw M3U text, search by channel name or group, and cast in one click.
-- **Companion Chrome / Chromium Extension (`extension/`):**
+- **Companion Browser Extensions (`extension/` for Chrome/Chromium & `extension-firefox/` for Firefox):**
   - Detects `.m3u8` and `.mp4` streams playing in your active browser tab (along with `Referer` / `Origin` / `User-Agent` headers) and casts them to your chosen device (Roku, Chromecast, Apple TV, or Fire TV) in one click.
 
 ---
@@ -43,7 +43,12 @@ roku-caster/
 ├── roku_caster.py        # Main local web server, UI, extractors, proxy, and ffmpeg HLS manager
 ├── device_backends.py    # Multi-device discovery, casting, and remote control backends
 ├── requirements.txt      # Python dependencies (yt-dlp, streamlink, pychromecast, pyatv)
-├── extension/            # Companion Chrome / Chromium Manifest V3 extension
+├── extension/            # Companion Chrome / Chromium / Edge / Brave Manifest V3 extension
+│   ├── manifest.json
+│   ├── background.js
+│   ├── popup.html
+│   └── popup.js
+├── extension-firefox/    # Companion Firefox Manifest V3 extension
 │   ├── manifest.json
 │   ├── background.js
 │   ├── popup.html
@@ -76,11 +81,20 @@ python3 roku_caster.py
 
 Open **http://localhost:8088** in your browser.
 
-### Optional: Install the Companion Chrome / Chromium Extension
+### Optional: Install the Companion Browser Extension
+
+#### Chrome / Chromium / Edge / Brave
 1. Open `chrome://extensions` (or `edge://extensions` / `brave://extensions`).
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select the `extension/` folder inside this repository.
 4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the extension toolbar icon (a badge displays how many streams were detected), pick your target device, and click **Cast**.
+
+#### Firefox
+1. Open `about:debugging#/runtime/this-firefox` in Firefox.
+2. Click **Load Temporary Add-on…** and select `extension-firefox/manifest.json` inside this repository.
+3. Click the puzzle/extensions icon in Firefox's toolbar, pin **Universal LAN Stream Caster**, and grant site access when prompted.
+4. Make sure `roku_caster.py` is running locally, play a video in any tab, click the toolbar icon, pick your target device, and click **Cast**.
+   *(Note: Temporary add-ons in standard Firefox stay loaded until you close Firefox. For permanent unsigned installation, use Firefox Developer Edition / Nightly with `xpinstall.signatures.required` set to `false` in `about:config`, or sign it via Mozilla AMO as self-distributed.)*
 
 ### Optional: Enable Playwright Browser Sniffer
 ```bash
