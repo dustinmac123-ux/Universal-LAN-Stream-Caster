@@ -3306,12 +3306,96 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             return True
         return ALLOW_LAN_UI
 
+    def _is_valid_host_header(self) -> bool:
+        host = (self.headers.get("Host") or "").strip()
+        if not host or any(ch in host for ch in (" ", "\t", "/", "\\", "@")):
+            return False
+        if host.startswith("["):
+            match = re.fullmatch(r"\[([^\]]+)\](?::(\d+))?", host)
+            if not match:
+                return False
+            ip_str, port_str = match.group(1), match.group(2)
+            try:
+                if ipaddress.ip_address(ip_str).version != 6:
+                    return False
+            except ValueError:
+                return False
+            if port_str is not None and not (1 <= int(port_str) <= 65535):
+                return False
+            return True
+        parts = host.split(":")
+        if len(parts) > 2:
+            return False
+        hostname = parts[0].lower()
+        if not hostname:
+            return False
+        if len(parts) == 2:
+            if not parts[1].isdigit() or not (1 <= int(parts[1]) <= 65535):
+                return False
+        if hostname == "localhost":
+            return True
+        try:
+            return ipaddress.ip_address(hostname).version == 4
+        except ValueError:
+            return False
+
+    def _is_allowed_origin(self, origin: str) -> bool:
+        origin = origin.strip()
+        if not origin:
+            return False
+        if re.fullmatch(r"(chrome|moz)-extension://[A-Za-z0-9._-]+", origin):
+            return True
+        try:
+            parsed = urllib.parse.urlsplit(origin)
+        except ValueError:
+            return False
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            return False
+        try:
+            _ = parsed.port
+        except ValueError:
+            return False
+        hostname = (parsed.hostname or "").lower()
+        if hostname in {"localhost", "127.0.0.1", "::1"}:
+            return True
+        host = (self.headers.get("Host") or "").strip()
+        if self._is_valid_host_header() and parsed.netloc.lower() == host.lower():
+            return True
+        return False
+
+    def _require_valid_host_and_origin(self) -> bool:
+        if not self._is_valid_host_header():
+            self._send_json(403, {"error": "Forbidden Host header."})
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and not self._is_allowed_origin(origin):
+            self._send_json(403, {"error": "Forbidden Origin header."})
+            return False
+        return True
+
+    def _require_json_content_type(self) -> bool:
+        content_type = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self._send_json(415, {"error": "Content-Type must be application/json."})
+            return False
+        return True
+
     def _require_control_access(self, allow_unauthed_html: bool = False) -> bool:
         if not self._is_control_client_allowed():
             self._send_json(
                 403,
                 {"error": "Control API is restricted to localhost. Start with --allow-lan-ui to enable Phone Remote."},
             )
+            return False
+        if not self._require_valid_host_and_origin():
             return False
         if not self._is_loopback_client() and LAN_PIN and not allow_unauthed_html and not self._has_valid_pin_cookie():
             self._send_json(401, {"error": "PIN required", "pin_required": True})
@@ -3320,11 +3404,7 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
 
     def _send_cors_headers(self) -> None:
         origin = (self.headers.get("Origin") or "").strip()
-        if (
-            origin.startswith("chrome-extension://")
-            or origin.startswith("moz-extension://")
-            or re.fullmatch(r"https?://(localhost|127\.0\.0\.1)(:\d+)?", origin)
-        ):
+        if origin and self._is_valid_host_header() and self._is_allowed_origin(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -3333,6 +3413,8 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         if not self._is_control_client_allowed():
             self.send_error(403, "Forbidden")
+            return
+        if not self._require_valid_host_and_origin():
             return
         self.send_response(204)
         self._send_cors_headers()
@@ -3479,6 +3561,10 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
             if not self._is_control_client_allowed():
                 self._send_json(403, {"error": "LAN UI is disabled."})
                 return
+            if not self._require_valid_host_and_origin():
+                return
+            if not self._require_json_content_type():
+                return
             client_ip = (self.client_address[0] or "unknown").strip()
             now = time.monotonic()
             fails, locked_until = PIN_FAILURES.get(client_ip, (0, 0.0))
@@ -3533,6 +3619,9 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "ready": ready})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
+            return
+
+        if not self._require_json_content_type():
             return
 
         try:
