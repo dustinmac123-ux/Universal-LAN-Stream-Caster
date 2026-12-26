@@ -1702,13 +1702,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <div>
       <h1>Universal LAN Stream Caster</h1>
       <p class="subtitle">Cast web videos, live streams, browser tabs, local files, and IPTV playlists to Roku, Chromecast, Apple TV, or Fire TV Stick.</p>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-        <div id="capBadges" class="badges"></div>
-        <div class="pill-row">
-          <button id="installVlcPluginBtn" class="pill-btn" type="button" title="Install the Universal LAN Stream Caster extension into VLC Media Player">+ Add VLC Plugin</button>
-          <button id="addFirefoxPluginBtn" class="pill-btn" type="button" title="Install the Universal LAN Stream Caster extension in Firefox">+ Add Firefox Plugin</button>
-        </div>
-      </div>
+      <div id="capBadges" class="badges"></div>
     </div>
 
     <div class="card">
@@ -2014,6 +2008,15 @@ HTML_PAGE = """<!DOCTYPE html>
         <button class="btn-secondary" type="button" data-key="VolumeUp">Vol +</button>
       </div>
     </div>
+    <div class="card">
+      <label style="margin:0">Companion Plugins &amp; Extensions</label>
+      <div class="hint">Install plugins to cast directly from VLC Media Player or Firefox browser tabs.</div>
+      <div class="btn-row">
+        <button id="installVlcPluginBtn" class="btn-secondary" type="button" title="Install the Universal LAN Stream Caster extension into VLC Media Player">+ Add VLC Plugin</button>
+        <button id="addFirefoxPluginBtn" class="btn-secondary" type="button" title="Install the Universal LAN Stream Caster extension in Firefox">+ Add Firefox Plugin</button>
+      </div>
+      <div id="pluginStatus" class="hint" style="display:none"></div>
+    </div>
     <div class="hint" style="text-align:center;opacity:0.75;padding:4px 8px;border-top:1px solid var(--border);margin-top:4px">
       <strong>Disclaimer:</strong> Provided "as is" for personal, lawful LAN use. The author is not responsible or liable for what you choose to play, stream, or cast, nor for where any video or media stream is hosted. You are solely responsible for complying with applicable laws and terms of service.
     </div>
@@ -2316,6 +2319,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     const installVlcPluginBtn = document.getElementById('installVlcPluginBtn');
+    const pluginStatus = document.getElementById('pluginStatus');
     if (installVlcPluginBtn) {
       installVlcPluginBtn.addEventListener('click', async () => {
         installVlcPluginBtn.disabled = true;
@@ -2331,10 +2335,22 @@ HTML_PAGE = """<!DOCTYPE html>
           installVlcPluginBtn.textContent = 'VLC Plugin ✓ (Reinstall)';
           installVlcPluginBtn.classList.add('active');
           const paths = (data.installed_paths || []).join(', ');
-          setStatus(`${data.message}${paths ? ' (' + paths + ')' : ''}`, 'ok');
+          const msg = `${data.message}${paths ? ' (' + paths + ')' : ''}`;
+          setStatus(msg, 'ok');
+          if (pluginStatus) {
+            pluginStatus.style.display = 'block';
+            pluginStatus.style.color = '#7ee2a8';
+            pluginStatus.textContent = msg;
+          }
         } catch (err) {
           installVlcPluginBtn.textContent = '+ Add VLC Plugin';
-          setStatus(err.message || 'Could not install VLC plugin.', 'err');
+          const errMsg = err.message || 'Could not install VLC plugin.';
+          setStatus(errMsg, 'err');
+          if (pluginStatus) {
+            pluginStatus.style.display = 'block';
+            pluginStatus.style.color = '#ff9aa5';
+            pluginStatus.textContent = errMsg;
+          }
         } finally {
           installVlcPluginBtn.disabled = false;
         }
