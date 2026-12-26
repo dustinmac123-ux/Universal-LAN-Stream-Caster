@@ -759,8 +759,8 @@ function create_dialog()
 end
 
 -- Export internal helpers when loaded under a test harness (ignored by VLC)
-if _G.__ROKU_CASTER_TEST__ then
-    _G.__VLC_EXT_EXPORTS__ = {
+if __ROKU_CASTER_TEST__ then
+    __VLC_EXT_EXPORTS__ = {
         uri_to_local_path = uri_to_local_path,
         json_encode = json_encode,
         json_decode = json_decode,

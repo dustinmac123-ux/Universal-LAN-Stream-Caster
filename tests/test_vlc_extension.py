@@ -60,6 +60,25 @@ class VlcExtensionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     @unittest.skipUnless(LUA_BIN, "lua not installed")
+    def test_lua_loads_in_vlc_stripped_sandbox_without_G(self) -> None:
+        """VLC scans descriptor() in a stripped Lua env where _G is nil."""
+        check_code = (
+            f"local env = {{ string = string, table = table, math = math, "
+            f"pairs = pairs, ipairs = ipairs, tonumber = tonumber, tostring = tostring, type = type }}; "
+            f"local fn = assert(loadfile({str(LUA_EXT_PATH)!r}, 't', env)); "
+            f"fn(); "
+            f"local d = env.descriptor(); "
+            f"assert(d.title == 'Universal LAN Stream Caster')"
+        )
+        proc = subprocess.run(
+            [LUA_BIN, "-e", check_code],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    @unittest.skipUnless(LUA_BIN, "lua not installed")
     def test_vlc_extension_end_to_end_against_live_server(self) -> None:
         tmp = Path(self._tmpdir.name)
         sample_video = tmp / "My Test Video.mp4"
