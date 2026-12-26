@@ -18,7 +18,7 @@ if str(ROOT_DIR) not in sys.path:
 import caster
 import device_backends as backends
 import roku_caster
-from hls_manager import HlsRemuxManager, sanitize_headers, validate_http_url
+from hls_manager import HlsRemuxManager, probe_media_codecs, sanitize_headers, validate_http_url
 from state_store import StateStore
 
 
@@ -132,6 +132,41 @@ class HlsManagerAndSanitizerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             mgr.write_capture_chunk("missing", b"data")
 
+    def test_ffprobe_passes_option_terminator(self) -> None:
+        from unittest import mock
+
+        fake_proc = mock.Mock(
+            returncode=0,
+            stdout='{"streams":[{"codec_type":"video","codec_name":"h264"},{"codec_type":"audio","codec_name":"aac"}]}',
+        )
+        with mock.patch("hls_manager.shutil.which", return_value="/usr/bin/ffprobe"), mock.patch(
+            "hls_manager.subprocess.run", return_value=fake_proc
+        ) as mock_run:
+            codecs = probe_media_codecs("-leading-dash.mp4")
+
+        self.assertEqual(codecs, ("h264", "aac"))
+        cmd = mock_run.call_args[0][0]
+        self.assertEqual(cmd[-2:], ["--", "-leading-dash.mp4"])
+
+    def test_ytdlp_and_streamlink_cli_pass_option_terminator(self) -> None:
+        from unittest import mock
+
+        yt_proc = mock.Mock(returncode=0, stdout='{"title":"Demo","url":"https://cdn.example/v.mp4"}', stderr="")
+        with mock.patch("caster.shutil.which", return_value="/usr/bin/yt-dlp"), mock.patch(
+            "caster.subprocess.run", return_value=yt_proc
+        ) as mock_run:
+            caster._extract_ytdlp_cli("https://example.com/watch?v=1", "best")
+        yt_cmd = mock_run.call_args[0][0]
+        self.assertEqual(yt_cmd[-2:], ["--", "https://example.com/watch?v=1"])
+
+        sl_proc = mock.Mock(returncode=0, stdout="https://cdn.example/live.m3u8\n", stderr="")
+        with mock.patch.dict(sys.modules, {"streamlink": None}), mock.patch(
+            "caster.shutil.which", return_value="/usr/bin/streamlink"
+        ), mock.patch("caster.subprocess.run", return_value=sl_proc) as mock_run:
+            caster.extract_with_streamlink("https://example.com/live")
+        sl_cmd = mock_run.call_args[0][0]
+        self.assertEqual(sl_cmd[-3:], ["--", "https://example.com/live", "best"])
+
 
 class DeviceBackendsTests(unittest.TestCase):
     def test_validate_lan_ip(self) -> None:
@@ -161,6 +196,90 @@ class DeviceBackendsTests(unittest.TestCase):
     def test_mime_for_format(self) -> None:
         self.assertEqual(backends._mime_for_format("hls"), "application/x-mpegurl")
         self.assertEqual(backends._mime_for_format("mp4"), "video/mp4")
+
+    def test_ssdp_and_dlna_reject_non_lan_and_cap_reads(self) -> None:
+        import socket
+        from unittest import mock
+
+        # _parse_dlna_device refuses external LOCATION URL without calling urlopen
+        with mock.patch("urllib.request.urlopen") as mock_open:
+            self.assertIsNone(backends._parse_dlna_device("http://8.8.8.8:1234/desc.xml"))
+            mock_open.assert_not_called()
+
+        # _dlna_soap refuses external control URL without calling urlopen
+        with mock.patch("urllib.request.urlopen") as mock_open:
+            with self.assertRaises(ValueError):
+                backends._dlna_soap("http://8.8.8.8:1234/ctl", "Play", "<InstanceID>0</InstanceID>")
+            mock_open.assert_not_called()
+
+        # validate_lan_http_url rejects external IPs, schemes, and hostnames; accepts LAN http://
+        for bad_url in (
+            "http://8.8.8.8:8060/desc.xml",
+            "file:///etc/passwd",
+            "http://evil.example/desc.xml",
+            "https://192.168.1.25/desc.xml",
+        ):
+            with self.assertRaises(ValueError):
+                backends.validate_lan_http_url(bad_url)
+        self.assertEqual(
+            backends.validate_lan_http_url("http://192.168.1.25:49152/desc.xml"),
+            "http://192.168.1.25:49152/desc.xml",
+        )
+
+        # _parse_dlna_device rejects external controlURL inside LAN device XML and caps read()
+        evil_dlna_xml = (
+            b"<root><device><friendlyName>TV</friendlyName><serviceList><service>"
+            b"<serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>"
+            b"<controlURL>http://8.8.8.8:9999/ctl</controlURL>"
+            b"</service></serviceList></device></root>"
+        )
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.read.return_value = evil_dlna_xml
+        with mock.patch("urllib.request.urlopen", return_value=fake_resp):
+            self.assertIsNone(backends._parse_dlna_device("http://192.168.1.25:49152/desc.xml"))
+        fake_resp.read.assert_called_once_with(backends.MAX_DISCOVERY_XML_BYTES)
+
+        # _query_roku_device_info rejects non-LAN IP and caps read()
+        with self.assertRaises(ValueError):
+            backends._query_roku_device_info("8.8.8.8")
+        roku_resp = mock.MagicMock()
+        roku_resp.__enter__.return_value = roku_resp
+        roku_resp.read.return_value = b"<device-info><friendly-device-name>Living Room</friendly-device-name></device-info>"
+        with mock.patch("urllib.request.urlopen", return_value=roku_resp):
+            info = backends._query_roku_device_info("192.168.1.30")
+        self.assertEqual(info["name"], "Living Room")
+        roku_resp.read.assert_called_once_with(backends.MAX_DISCOVERY_XML_BYTES)
+
+        # discover_rokus ignores non-LAN SSDP LOCATION headers
+        fake_sock = mock.MagicMock()
+        fake_sock.recvfrom.side_effect = [
+            (b"HTTP/1.1 200 OK\r\nLOCATION: http://8.8.8.8:8060/\r\n\r\n", ("192.168.1.9", 1900)),
+            (b"HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.30:8060/\r\n\r\n", ("192.168.1.30", 1900)),
+            OSError("done"),
+        ]
+        with mock.patch("device_backends.socket.socket", return_value=fake_sock), mock.patch.object(
+            backends, "_query_roku_device_info", side_effect=lambda ip: {"ip": ip}
+        ) as mock_query:
+            found = backends.discover_rokus(timeout=0.05)
+        self.assertEqual(found, [{"ip": "192.168.1.30"}])
+        mock_query.assert_called_once_with("192.168.1.30")
+
+        # caster.py legacy Roku discovery helpers enforce the same LAN check and read cap
+        with self.assertRaises(ValueError):
+            caster.query_roku_device_info("8.8.8.8")
+        fake_sock2 = mock.MagicMock()
+        fake_sock2.recvfrom.side_effect = [
+            (b"HTTP/1.1 200 OK\r\nLOCATION: http://8.8.8.8:8060/\r\n\r\n", ("192.168.1.9", 1900)),
+            (b"HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.31:8060/\r\n\r\n", ("192.168.1.31", 1900)),
+            OSError("done"),
+        ]
+        with mock.patch("caster.socket.socket", return_value=fake_sock2), mock.patch.object(
+            caster, "query_roku_device_info", side_effect=lambda ip: {"ip": ip}
+        ) as mock_query2:
+            found2 = caster.discover_rokus(timeout=0.05)
+        self.assertEqual(found2, [{"ip": "192.168.1.31"}])
+        mock_query2.assert_called_once_with("192.168.1.31")
 
 
 class StaticAssetServingTests(unittest.TestCase):
@@ -201,6 +320,19 @@ class StaticAssetServingTests(unittest.TestCase):
         self.assertIn("application/javascript", hdrs.get("Content-Type", ""))
         self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
         self.assertIn(b"loadCapabilities", body)
+
+    def test_no_duplicate_media_library_js_in_app_js(self) -> None:
+        status, _, body = self._get("/static/app.js")
+        self.assertEqual(status, 200)
+        js = body.decode("utf-8")
+        self.assertEqual(js.count("function renderFoldersManager("), 1)
+        self.assertEqual(js.count("function renderLibrary("), 1)
+        self.assertEqual(js.count("scanLibraryBtn.addEventListener('click'"), 1)
+
+    def test_btn_row_css_defined(self) -> None:
+        status, _, body = self._get("/static/style.css")
+        self.assertEqual(status, 200)
+        self.assertIn(b".btn-row {", body)
 
     def test_static_path_traversal_and_bad_host_blocked(self) -> None:
         status, _, _ = self._get("/static/../caster.py")
