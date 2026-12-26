@@ -281,6 +281,63 @@ print("ALL_LUA_CHECKS_PASSED")
             self.assertEqual(len(queue), 1)
             self.assertEqual(queue[0]["title"], "My Test Video.mp4")
 
+    def test_vlc_plugin_install_endpoint_and_ui_button(self) -> None:
+        import http.client
+        import json
+
+        fake_vlc_dir = Path(self._tmpdir.name) / "vlc" / "lua" / "extensions"
+
+        # 1. Button is present in the HTML UI
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request("GET", "/", headers={"Host": f"localhost:{self.port}"})
+        resp = conn.getresponse()
+        html = resp.read().decode("utf-8")
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertIn('id="installVlcPluginBtn"', html)
+        self.assertIn("/api/vlc-plugin/install", html)
+
+        # 2. Cross-origin POST is rejected with 403
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.request(
+            "POST",
+            "/api/vlc-plugin/install",
+            body="{}",
+            headers={
+                "Host": f"localhost:{self.port}",
+                "Origin": "https://evil.example",
+                "Content-Type": "application/json",
+            },
+        )
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 403)
+
+        # 3. Valid local POST installs universal_lan_caster.lua into VLC extensions dir
+        with mock.patch.object(roku_caster, "get_vlc_extension_dirs", return_value=[fake_vlc_dir]):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/vlc-plugin/install",
+                body="{}",
+                headers={
+                    "Host": f"localhost:{self.port}",
+                    "Origin": f"http://localhost:{self.port}",
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+
+            self.assertEqual(resp.status, 200)
+            self.assertTrue(data["ok"])
+            installed_file = fake_vlc_dir / "universal_lan_caster.lua"
+            self.assertTrue(installed_file.is_file())
+            self.assertIn(str(installed_file), data["installed_paths"])
+            self.assertTrue(roku_caster.is_vlc_plugin_installed())
+
 
 if __name__ == "__main__":
     unittest.main()

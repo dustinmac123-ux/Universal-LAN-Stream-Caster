@@ -185,9 +185,47 @@ def get_capabilities() -> dict[str, Any]:
         "ffmpeg": bool(shutil.which("ffmpeg")),
         "hw_encoder": detect_hw_encoder(),
         "playwright": has_playwright,
+        "vlc_plugin_installed": is_vlc_plugin_installed(),
     }
     caps.update(backends.get_device_capabilities())
     return caps
+
+
+def get_vlc_extension_dirs() -> list[Path]:
+    """Return standard VLC lua/extensions directories for the current OS."""
+    home = Path.home()
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else (home / "AppData" / "Roaming")
+        return [base / "vlc" / "lua" / "extensions"]
+    if sys.platform == "darwin":
+        return [home / "Library" / "Application Support" / "org.videolan.vlc" / "lua" / "extensions"]
+    dirs = [home / ".local" / "share" / "vlc" / "lua" / "extensions"]
+    flatpak_root = home / ".var" / "app" / "org.videolan.VLC"
+    if flatpak_root.exists() or shutil.which("flatpak"):
+        dirs.append(flatpak_root / "data" / "vlc" / "lua" / "extensions")
+    return dirs
+
+
+def is_vlc_plugin_installed() -> bool:
+    return any((d / "universal_lan_caster.lua").is_file() for d in get_vlc_extension_dirs())
+
+
+def install_vlc_plugin() -> dict[str, Any]:
+    src = Path(__file__).resolve().parent / "vlc-extension" / "universal_lan_caster.lua"
+    if not src.is_file():
+        raise FileNotFoundError(f"Bundled VLC extension not found at {src}")
+    installed_paths: list[str] = []
+    for target_dir in get_vlc_extension_dirs():
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = target_dir / "universal_lan_caster.lua"
+        shutil.copy2(src, dest)
+        installed_paths.append(str(dest))
+    return {
+        "ok": True,
+        "installed_paths": installed_paths,
+        "message": "VLC plugin installed! Restart VLC, then open View -> Universal LAN Stream Caster.",
+    }
 
 
 SAFE_MEDIA_HEADERS = {"referer", "origin", "user-agent", "accept", "accept-language"}
@@ -1616,7 +1654,10 @@ HTML_PAGE = """<!DOCTYPE html>
     <div>
       <h1>Universal LAN Stream Caster</h1>
       <p class="subtitle">Cast web videos, live streams, browser tabs, local files, and IPTV playlists to Roku, Chromecast, Apple TV, or Fire TV Stick.</p>
-      <div id="capBadges" class="badges"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+        <div id="capBadges" class="badges"></div>
+        <button id="installVlcPluginBtn" class="pill-btn" type="button" title="Install the Universal LAN Stream Caster extension into VLC Media Player">+ Add VLC Plugin</button>
+      </div>
     </div>
 
     <div class="card">
@@ -2165,7 +2206,43 @@ HTML_PAGE = """<!DOCTYPE html>
         capBadges.innerHTML = items.map(([label, ok]) =>
           `<span class="badge ${ok ? 'ok' : ''}">${label} ${ok ? '✓' : '—'}</span>`
         ).join('');
+        const vlcBtn = document.getElementById('installVlcPluginBtn');
+        if (vlcBtn) {
+          if (caps.vlc_plugin_installed) {
+            vlcBtn.textContent = 'VLC Plugin ✓ (Reinstall)';
+            vlcBtn.classList.add('active');
+          } else {
+            vlcBtn.textContent = '+ Add VLC Plugin';
+            vlcBtn.classList.remove('active');
+          }
+        }
       } catch {}
+    }
+
+    const installVlcPluginBtn = document.getElementById('installVlcPluginBtn');
+    if (installVlcPluginBtn) {
+      installVlcPluginBtn.addEventListener('click', async () => {
+        installVlcPluginBtn.disabled = true;
+        installVlcPluginBtn.textContent = 'Installing VLC Plugin...';
+        try {
+          const res = await fetch('/api/vlc-plugin/install', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || 'VLC plugin install failed');
+          installVlcPluginBtn.textContent = 'VLC Plugin ✓ (Reinstall)';
+          installVlcPluginBtn.classList.add('active');
+          const paths = (data.installed_paths || []).join(', ');
+          setStatus(`${data.message}${paths ? ' (' + paths + ')' : ''}`, 'ok');
+        } catch (err) {
+          installVlcPluginBtn.textContent = '+ Add VLC Plugin';
+          setStatus(err.message || 'Could not install VLC plugin.', 'err');
+        } finally {
+          installVlcPluginBtn.disabled = false;
+        }
+      });
     }
 
     async function scanRokus() {
@@ -3694,6 +3771,13 @@ class RokuCasterHandler(BaseHTTPRequestHandler):
         if parsed.path in {"/api/capture/stop", "/api/stream/stop"}:
             HLS_MANAGER.stop_current()
             self._send_json(200, {"ok": True})
+            return
+
+        if parsed.path == "/api/vlc-plugin/install":
+            try:
+                self._send_json(200, install_vlc_plugin())
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path == "/api/formats":

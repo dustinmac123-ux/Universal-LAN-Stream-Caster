@@ -115,11 +115,12 @@ To add a **Linux / Steam Deck app menu shortcut** (and optionally auto-start in 
 ### Optional: Install the VLC Media Player Extension
 Cast the currently playing local video or network stream directly from VLC:
 
-- **Linux / Steam Deck (native & Flatpak VLC) / macOS:**
+- **One-click in the Web UI (Recommended):** Click **+ Add VLC Plugin** at the top of the Universal LAN Stream Caster web UI (`http://localhost:8088`) — it automatically installs `universal_lan_caster.lua` into your OS's VLC extensions directory (Linux, Steam Deck Flatpak VLC, macOS, or Windows).
+- **CLI installer (Linux / Steam Deck / macOS):**
   ```bash
   ./vlc-extension/install-vlc-extension.sh
   ```
-- **Windows:** Copy `vlc-extension/universal_lan_caster.lua` into `%APPDATA%\vlc\lua\extensions\`.
+- **Manual Windows install:** Copy `vlc-extension/universal_lan_caster.lua` into `%APPDATA%\vlc\lua\extensions\`.
 - **Usage:** Restart VLC, make sure `roku_caster.py` is running, then open **View → Universal LAN Stream Caster**, click **Scan Network** (or enter your device IP), and click **Cast Current Video**.
 
 ### Optional: Enable Playwright Browser Sniffer
